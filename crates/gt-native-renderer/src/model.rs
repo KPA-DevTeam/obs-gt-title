@@ -106,6 +106,7 @@ pub enum AnimKind {
     Spin,
     Wipe,
     ImageSequence,
+    Hidden,
     None,
     Other,
 }
@@ -122,6 +123,7 @@ impl AnimKind {
             "Spin" => Self::Spin,
             "Wipe" => Self::Wipe,
             "ImageSequence" => Self::ImageSequence,
+            "Hidden" => Self::Hidden,
             "None" => Self::None,
             _ => Self::Other,
         }
@@ -286,6 +288,7 @@ pub struct ImageFrame {
 pub enum Paint {
     Text {
         color: [u8; 4],
+        fill: Box<Fill>,
     },
     Shape {
         kind: ObjectKind,
@@ -316,6 +319,7 @@ pub struct Node {
     pub effects: ObjectEffects,
     pub style: TextStyle,
     pub font: FontChoice,
+    pub effective_font_size: Option<f32>,
     pub text: String,
     pub bounding_of: Option<String>,
     pub padding: (f32, f32, f32, f32),

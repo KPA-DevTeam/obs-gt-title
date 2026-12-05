@@ -341,12 +341,7 @@ fn pick_raster<'a>(
         return frames.into_iter().next();
     }
     let duration = node.sequence_duration.max(0.05);
-    let elapsed = clock.continuous_elapsed
-        + clock
-            .primary
-            .as_ref()
-            .map(|primary| primary.elapsed)
-            .unwrap_or(0.0);
+    let elapsed = clock.continuous_elapsed;
     let progress = (elapsed / duration).fract();
     let index = ((progress * frames.len() as f32) as usize).min(frames.len() - 1);
     let _ = scene;
@@ -447,6 +442,10 @@ fn apply_animation(
     node: &Node,
     transform: &mut Transform,
 ) {
+    if animation.kind == AnimKind::Hidden {
+        transform.opacity = 0.0;
+        return;
+    }
     if matches!(
         animation.kind,
         AnimKind::None | AnimKind::ImageSequence | AnimKind::Other
@@ -455,8 +454,10 @@ fn apply_animation(
     }
     let duration = animation.duration.max(0.001);
     let local = elapsed - animation.delay;
+    let reverse = animation.reverse ^ kind.exits();
     if local < 0.0 && !looping {
-        apply_progress(kind, animation, 0.0, node, transform);
+        let initial = if reverse { 1.0 } else { 0.0 };
+        apply_progress(kind, animation, initial, node, transform);
         return;
     }
     let linear = if looping {
@@ -465,7 +466,6 @@ fn apply_animation(
         (local / duration).clamp(0.0, 1.0)
     };
     let eased = animation.easing.apply(linear);
-    let reverse = animation.reverse ^ kind.exits();
     let progress = if reverse { 1.0 - eased } else { eased };
     apply_progress(kind, animation, progress, node, transform);
 }
@@ -479,6 +479,7 @@ fn apply_progress(
 ) {
     match animation.kind {
         AnimKind::Fade => transform.opacity *= progress,
+        AnimKind::Hidden => transform.opacity = 0.0,
         AnimKind::Reveal | AnimKind::Wipe => {
             let hidden = 1.0 - progress;
             match (animation.direction, animation.center_axis) {
@@ -527,10 +528,10 @@ fn source_rect(
     transform: &Transform,
     clock: &Clock,
 ) -> (u32, u32, u32, u32, f32, f32) {
-    let mut src_x = raster.content_x;
-    let mut src_y = raster.content_y;
-    let mut src_w = raster.content_w.min(raster.width.saturating_sub(src_x));
-    let mut src_h = raster.content_h.min(raster.height.saturating_sub(src_y));
+    let mut src_x = 0_u32;
+    let mut src_y = 0_u32;
+    let mut src_w = raster.width;
+    let mut src_h = raster.height;
     let mut x = node.rect.x + transform.tx - raster.content_x as f32;
     let mut y = node.rect.y + transform.ty - raster.content_y as f32;
     if let Some(ticker) = node.ticker {
@@ -541,16 +542,19 @@ fn source_rect(
         match ticker.direction {
             Direction::Right => {
                 src_x = raster.content_x + ((period - offset) as u32) % raster.content_w.max(1);
+                src_y = raster.content_y;
             }
             Direction::Top | Direction::Bottom => {
+                src_x = raster.content_x;
                 src_y = raster.content_y + (offset as u32) % raster.content_h.max(1);
             }
             Direction::Left | Direction::Center => {
                 src_x = raster.content_x + (offset as u32) % raster.content_w.max(1);
+                src_y = raster.content_y;
             }
         }
         src_w = viewport.min(raster.width.saturating_sub(src_x));
-        src_h = node.rect.h.round().max(1.0) as u32;
+        src_h = (node.rect.h.round().max(1.0) as u32).min(raster.height.saturating_sub(src_y));
         x = node.rect.x + transform.tx;
         y = node.rect.y + transform.ty;
     }
