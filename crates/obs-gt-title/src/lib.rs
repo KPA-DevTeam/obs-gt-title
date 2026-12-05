@@ -23,7 +23,8 @@ use obs_wrapper::obs_sys::{
     gs_effect_create, gs_effect_destroy, gs_effect_get_param_by_name, gs_effect_loop,
     gs_effect_set_texture, gs_effect_set_vec4, gs_matrix_pop, gs_matrix_push, gs_matrix_rotaa4f,
     gs_matrix_scale3f, gs_matrix_translate3f, gs_reset_blend_state, obs_data_set_obj,
-    obs_enter_graphics, obs_leave_graphics, obs_source_get_settings, obs_source_update_properties,
+    obs_enter_graphics, obs_get_locale, obs_leave_graphics, obs_source_get_settings,
+    obs_source_update_properties,
 };
 use obs_wrapper::prelude::*;
 use obs_wrapper::properties::{
@@ -214,13 +215,14 @@ impl GetDefaultsSource for GtTitleSource {
 
 impl GetPropertiesSource for GtTitleSource {
     fn get_properties(&mut self) -> Properties {
+        let ui = UiText::current();
         let mut properties = Properties::new();
         properties.add(
             obs_string!("file"),
-            obs_string!("GT Title ファイル"),
+            obs_text(ui.file),
             PathProp::new(PathType::File).with_filter(obs_string!("GT Title (*.gtzip *.gtxml)")),
         );
-        properties.add(obs_string!("reload"), obs_string!("再読み込み"), BoolProp);
+        properties.add(obs_string!("reload"), obs_text(ui.reload), BoolProp);
         let boards_and_fields = {
             let state = lock(&self.state);
             state.session.as_ref().map(|session| {
@@ -238,7 +240,7 @@ impl GetPropertiesSource for GtTitleSource {
             if !boards.is_empty() {
                 let mut list = properties.add_list::<ObsString>(
                     obs_string!("storyboard"),
-                    obs_string!("ストーリーボード"),
+                    obs_text(ui.storyboard),
                     false,
                 );
                 for (id, label, kind) in boards {
@@ -258,21 +260,17 @@ impl GetPropertiesSource for GtTitleSource {
                 };
                 properties.add(
                     obs_text(&setting_key("text", &field.key)),
-                    obs_text(&format!("{name} (テキスト)")),
+                    obs_text(&format!("{name} ({})", ui.text_suffix)),
                     TextProp::new(TextType::Multiline),
                 );
                 properties.add(
                     obs_text(&setting_key("font", &field.key)),
-                    obs_text(&format!("{name} (フォント)")),
+                    obs_text(&format!("{name} ({})", ui.font_suffix)),
                     FontProp,
                 );
             }
         }
-        properties.add(
-            obs_string!("play_out"),
-            obs_string!("TransitionOut を再生"),
-            BoolProp,
-        );
+        properties.add(obs_string!("play_out"), obs_text(ui.play_out), BoolProp);
         properties
     }
 }
@@ -525,7 +523,7 @@ impl Module for GtTitleModule {
     }
 
     fn description() -> ObsString {
-        obs_string!("vMix GT Title ネイティブ描画プラグイン")
+        obs_string!("vMix GT Title native renderer plugin")
     }
 
     fn name() -> ObsString {
@@ -538,6 +536,50 @@ impl Module for GtTitleModule {
 }
 
 obs_register_module!(GtTitleModule);
+
+struct UiText {
+    file: &'static str,
+    reload: &'static str,
+    storyboard: &'static str,
+    text_suffix: &'static str,
+    font_suffix: &'static str,
+    play_out: &'static str,
+}
+
+impl UiText {
+    fn current() -> Self {
+        if is_japanese_locale() {
+            Self {
+                file: "GT Title ファイル",
+                reload: "再読み込み",
+                storyboard: "ストーリーボード",
+                text_suffix: "テキスト",
+                font_suffix: "フォント",
+                play_out: "TransitionOut を再生",
+            }
+        } else {
+            Self {
+                file: "GT Title File",
+                reload: "Reload",
+                storyboard: "Storyboard",
+                text_suffix: "Text",
+                font_suffix: "Font",
+                play_out: "Play TransitionOut",
+            }
+        }
+    }
+}
+
+fn is_japanese_locale() -> bool {
+    let ptr = unsafe { obs_get_locale() };
+    if ptr.is_null() {
+        return false;
+    }
+    let locale = unsafe { CStr::from_ptr(ptr) }.to_string_lossy();
+    locale
+        .get(..2)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ja"))
+}
 
 fn load_worker(requests: Receiver<LoadRequest>, results: Sender<LoadResult>) {
     while let Ok(request) = requests.recv() {
