@@ -287,10 +287,20 @@ impl UpdateSource for GtTitleSource {
         let path_changed = path != state.path;
         if path_changed {
             state.path = path.clone();
+            state.storyboard.clear();
         }
-        let storyboard_changed = storyboard != state.storyboard;
-        state.storyboard = storyboard;
-        if (reload || path_changed) && !path.is_empty() {
+        let storyboard_changed = !path_changed && storyboard != state.storyboard;
+        if !path_changed {
+            state.storyboard = storyboard;
+        }
+        if path.is_empty() {
+            if path_changed {
+                state.generation = state.generation.wrapping_add(1);
+                state.session = None;
+            }
+            return;
+        }
+        if reload || path_changed {
             state.generation = state.generation.wrapping_add(1);
             let generation = state.generation;
             drop(state);
@@ -307,7 +317,7 @@ impl UpdateSource for GtTitleSource {
             } else if storyboard_changed {
                 play_storyboard_id(session, &storyboard_id);
             }
-            apply_overrides(session, settings);
+            apply_overrides(session, settings, false);
         }
     }
 }
@@ -334,7 +344,7 @@ impl VideoTickSource for GtTitleSource {
                     }
                     if let Some(mut settings) = source_settings(&self.source) {
                         select_storyboard(&mut session, &storyboard);
-                        apply_overrides(&mut session, &settings);
+                        apply_overrides(&mut session, &settings, true);
                         seed_settings(&mut settings, &session);
                     }
                     log_warnings(&path, &session);
@@ -581,7 +591,7 @@ fn set_obj(settings: &mut DataObj, key: &str, object: &DataObj) {
     unsafe { obs_data_set_obj(settings.as_ptr_mut(), key.as_ptr(), object.as_ptr_mut()) }
 }
 
-fn apply_overrides(session: &mut Session, settings: &DataObj) {
+fn apply_overrides(session: &mut Session, settings: &DataObj, immediate: bool) {
     let fields = session.fields();
     for field in fields {
         let font_key = setting_key("font", &field.key);
@@ -592,7 +602,11 @@ fn apply_overrides(session: &mut Session, settings: &DataObj) {
         }
         let text_key = setting_key("text", &field.key);
         if let Some(text) = read_string(settings, &text_key) {
-            session.edit_text(&field.key, &text);
+            if immediate {
+                session.apply_text(&field.key, &text);
+            } else {
+                session.edit_text(&field.key, &text);
+            }
         }
     }
 }

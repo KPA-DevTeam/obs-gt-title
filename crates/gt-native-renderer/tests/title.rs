@@ -226,3 +226,135 @@ fn font_override_type_roundtrip() {
     };
     assert!(font.underline);
 }
+
+#[test]
+fn bitmap_brush_renders_embedded_png_instead_of_red_fill() {
+    let png = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/golden/basic.png"),
+    )
+    .expect("golden png");
+    let xml = r##"<?xml version="1.0" encoding="utf-8"?>
+<Composition Width="64" Height="64">
+  <Layer Name="BG LAYER" Dimensions="64,64,0">
+    <Layer.Composition>
+      <Composition Width="64" Height="64">
+        <Rectangle Name="BG" Dimensions="64,64,0">
+          <Rectangle.Fill>
+            <Brush Type="Bitmap" Color="#FFFF0000">
+              <Brush.Bitmap>
+                <Bitmap Source="folder\bg.png" />
+              </Brush.Bitmap>
+            </Brush>
+          </Rectangle.Fill>
+        </Rectangle>
+      </Composition>
+    </Layer.Composition>
+  </Layer>
+</Composition>"##;
+    let resources = r#"<resources><resource filename="folder\bg.png"><source guid="11111111-2222-3333-4444-555555555555">folder\bg.png</source></resource></resources>"#;
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        writer.start_file("document.xml", opts).unwrap();
+        writer.write_all(xml.as_bytes()).unwrap();
+        writer.start_file("resources.xml", opts).unwrap();
+        writer.write_all(resources.as_bytes()).unwrap();
+        writer
+            .start_file("11111111-2222-3333-4444-555555555555", opts)
+            .unwrap();
+        writer.write_all(&png).unwrap();
+        writer.finish().unwrap();
+    }
+    let title = Session::load_zip_bytes(
+        &cursor.into_inner(),
+        FontCatalog::from_font_bytes(&font_bytes()),
+    )
+    .unwrap();
+    let raster = title
+        .rasters()
+        .iter()
+        .find(|raster| raster.id.contains("BG"))
+        .expect("BG raster");
+    let has_non_red = raster
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[3] > 0 && !(px[0] == 255 && px[1] == 0 && px[2] == 0));
+    assert!(has_non_red);
+}
+
+#[test]
+fn hidden_storyboard_hides_inactive_page_layer() {
+    let xml = r##"<Composition Width="200" Height="100">
+  <Layer Name="Page One" Dimensions="200,100,0">
+    <Layer.Composition>
+      <Composition Width="200" Height="100">
+        <TextBlock Name="T1" Dimensions="200,50,0" Location="0,0,0" Text="ONE" FontFamily="Roboto" FontSize="24">
+          <TextBlock.Fill><Brush Color="#FFFFFFFF"/></TextBlock.Fill>
+        </TextBlock>
+      </Composition>
+    </Layer.Composition>
+  </Layer>
+  <Layer Name="Page Two" Dimensions="200,100,0">
+    <Layer.Composition>
+      <Composition Width="200" Height="100">
+        <TextBlock Name="T2" Dimensions="200,50,0" Location="0,50,0" Text="TWO" FontFamily="Roboto" FontSize="24">
+          <TextBlock.Fill><Brush Color="#FFFFFFFF"/></TextBlock.Fill>
+        </TextBlock>
+      </Composition>
+    </Layer.Composition>
+  </Layer>
+  <Storyboard Type="Page1">
+    <Storyboard.Animations>
+      <None Object="Page One"/>
+      <Hidden Object="Page Two"/>
+    </Storyboard.Animations>
+  </Storyboard>
+  <Storyboard Type="Page2">
+    <Storyboard.Animations>
+      <Hidden Object="Page One"/>
+      <None Object="Page Two"/>
+    </Storyboard.Animations>
+  </Storyboard>
+</Composition>"##;
+    let mut title =
+        Session::load_xml(xml, FontCatalog::from_font_bytes(&font_bytes())).expect("load");
+    title.play_storyboard(0);
+    assert!(title.sprites().iter().any(|s| s.raster_id.contains("T1")));
+    assert!(!title.sprites().iter().any(|s| s.raster_id.contains("T2")));
+    title.play_storyboard(1);
+    assert!(!title.sprites().iter().any(|s| s.raster_id.contains("T1")));
+    assert!(title.sprites().iter().any(|s| s.raster_id.contains("T2")));
+}
+
+#[test]
+fn delayed_transition_out_stays_visible_during_delay() {
+    let xml = r##"<Composition Width="200" Height="100">
+  <Layer Name="L1" Dimensions="200,100,0">
+    <Layer.Composition>
+      <Composition Width="200" Height="100">
+        <Rectangle Name="Box" Dimensions="100,50,0" Location="10,10,0">
+          <Rectangle.Fill><Brush Color="#FFFFFFFF"/></Rectangle.Fill>
+        </Rectangle>
+      </Composition>
+    </Layer.Composition>
+  </Layer>
+  <Storyboard Type="TransitionOut">
+    <Storyboard.Animations>
+      <Fade Object="Box" Duration="0.5" Delay="0.5" Interpolation="Linear"/>
+    </Storyboard.Animations>
+  </Storyboard>
+</Composition>"##;
+    let mut title =
+        Session::load_xml(xml, FontCatalog::from_font_bytes(&font_bytes())).expect("load");
+    title.play_out();
+    title.seek(0.2);
+    let box_sprite = title
+        .sprites()
+        .iter()
+        .find(|s| s.raster_id.contains("Box"))
+        .expect("visible during delay");
+    assert!(box_sprite.opacity > 0.95);
+}

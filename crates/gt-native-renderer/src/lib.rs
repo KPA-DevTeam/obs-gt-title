@@ -43,15 +43,7 @@ impl Session {
     }
 
     pub fn load_zip_bytes(bytes: &[u8], fonts: FontCatalog) -> Result<Self> {
-        let package = gt_core::package::Package::from_zip_bytes(
-            Path::new("title.gtzip").to_path_buf(),
-            bytes,
-        )?;
-        let document = gt_core::parse::parse_document(&package.document_xml)?;
-        Ok(Self::assemble(
-            load::scene_from_package(&package, document)?,
-            fonts,
-        ))
+        Ok(Self::assemble(load::load_zip_bytes(bytes)?, fonts))
     }
 
     fn assemble(mut scene: Scene, mut fonts: FontCatalog) -> Self {

@@ -3,6 +3,7 @@ use crate::model::{AutoSize, Node, Rect, Scene};
 
 pub fn layout(scene: &mut Scene, fonts: Option<&mut FontCatalog>) {
     for node in &mut scene.nodes {
+        node.effective_font_size = None;
         if node.bounding_of.is_none() {
             node.rect = node.authored;
         }
@@ -15,25 +16,34 @@ pub fn layout(scene: &mut Scene, fonts: Option<&mut FontCatalog>) {
             if node.auto_size == AutoSize::Fixed {
                 continue;
             }
-            let measured = measure_text(
-                fonts,
-                &node.text,
-                &node.font,
-                &node.style,
-                if node.auto_size == AutoSize::Grow && !wraps(node) {
-                    100_000.0
-                } else {
-                    node.authored.w
-                },
-            );
+            let max_width = if !wraps(node) {
+                100_000.0
+            } else {
+                node.authored.w
+            };
+            let measured = measure_text(fonts, &node.text, &node.font, &node.style, max_width);
             match node.auto_size {
                 AutoSize::Grow => {
                     node.rect.w = measured.width.ceil().max(node.authored.w).max(1.0);
                     node.rect.h = measured.height.ceil().max(node.authored.h).max(1.0);
                 }
                 AutoSize::Shrink => {
-                    node.rect.w = measured.width.ceil().clamp(1.0, node.authored.w);
-                    node.rect.h = measured.height.ceil().clamp(1.0, node.authored.h);
+                    if measured.width > node.authored.w || measured.height > node.authored.h {
+                        let mut lo = 1.0_f32;
+                        let mut hi = node.font.size.max(1.0);
+                        let mut probe = node.font.clone();
+                        for _ in 0..12 {
+                            let mid = (lo + hi) * 0.5;
+                            probe.size = mid;
+                            let m = measure_text(fonts, &node.text, &probe, &node.style, max_width);
+                            if m.width <= node.authored.w && m.height <= node.authored.h {
+                                lo = mid;
+                            } else {
+                                hi = mid;
+                            }
+                        }
+                        node.effective_font_size = Some(lo);
+                    }
                 }
                 AutoSize::Fixed => {}
             }

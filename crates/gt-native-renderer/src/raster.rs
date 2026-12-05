@@ -58,10 +58,14 @@ fn content_frames(
     let width = node.rect.w.ceil().clamp(1.0, 8192.0) as u32;
     let height = node.rect.h.ceil().clamp(1.0, 8192.0) as u32;
     match &node.paint {
-        crate::model::Paint::Text { color } => {
+        crate::model::Paint::Text { color, fill } => {
             let mut frames = Vec::new();
+            let mut font = node.font.clone();
+            if let Some(size) = node.effective_font_size {
+                font.size = size;
+            }
             let text_width = if node.ticker.is_some() {
-                measure_ticker_width(node, fonts)
+                measure_ticker_width(node, &font, fonts)
                     .ceil()
                     .clamp(width as f32, 16384.0) as u32
             } else {
@@ -69,16 +73,28 @@ fn content_frames(
             };
             let mut pixmap = Pixmap::new(text_width.max(1), height.max(1))
                 .unwrap_or_else(|| Pixmap::new(1, 1).expect("1x1 pixmap"));
+            let is_gradient = matches!(
+                fill.kind,
+                FillKind::LinearGradient { .. } | FillKind::RadialGradient { .. }
+            );
+            let draw_color = if is_gradient {
+                [255, 255, 255, 255]
+            } else {
+                *color
+            };
             let fell_back = draw_text(
                 fonts,
                 &mut pixmap,
                 &node.text,
-                &node.font,
+                &font,
                 &node.style,
-                *color,
+                draw_color,
                 text_width as f32,
                 height as f32,
             );
+            if is_gradient {
+                apply_text_gradient(&mut pixmap, fill);
+            }
             if fell_back {
                 warnings.push(
                     gt_core::Warning::new(
@@ -123,13 +139,9 @@ fn content_frames(
                     picture.as_ref(),
                 ),
             );
-            vec![(
-                pixmap,
-                origin_x,
-                origin_y,
-                pixmap_content_w(&node.rect, origin_x),
-                pixmap_content_h(&node.rect, origin_y),
-            )]
+            let content_w = pixmap.width().saturating_sub(origin_x * 2).max(1);
+            let content_h = pixmap.height().saturating_sub(origin_y * 2).max(1);
+            vec![(pixmap, origin_x, origin_y, content_w, content_h)]
         }
         crate::model::Paint::Image { frames, size_mode } => {
             if frames.is_empty() {
@@ -153,9 +165,55 @@ fn content_frames(
     }
 }
 
-fn measure_ticker_width(node: &Node, fonts: &mut FontCatalog) -> f32 {
-    crate::font::measure_text(fonts, &node.text, &node.font, &node.style, 100_000.0).width
-        + node.rect.w
+fn apply_text_gradient(pixmap: &mut Pixmap, fill: &gt_core::model::Fill) {
+    let width = pixmap.width();
+    let height = pixmap.height();
+    let Some(mut grad) = Pixmap::new(width, height) else {
+        return;
+    };
+    let Some(rect) = Rect::from_xywh(0.0, 0.0, width as f32, height as f32) else {
+        return;
+    };
+    let shader = match &fill.kind {
+        FillKind::LinearGradient { angle, wrap, stops } => {
+            linear_shader(width as f32, height as f32, *angle, wrap, stops)
+        }
+        FillKind::RadialGradient { wrap, stops } => {
+            radial_shader(width as f32, height as f32, wrap, stops)
+        }
+        _ => None,
+    };
+    let Some(shader) = shader else {
+        return;
+    };
+    let paint = Paint {
+        shader,
+        anti_alias: true,
+        ..Paint::default()
+    };
+    grad.fill_rect(rect, &paint, Transform::identity(), None);
+    let src = grad.data();
+    let dst = pixmap.data_mut();
+    for (dst_px, src_px) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+    {
+        let mask_a = dst_px[3] as u16;
+        dst_px[0] = (src_px[0] as u16 * mask_a / 255) as u8;
+        dst_px[1] = (src_px[1] as u16 * mask_a / 255) as u8;
+        dst_px[2] = (src_px[2] as u16 * mask_a / 255) as u8;
+        dst_px[3] = (src_px[3] as u16 * mask_a / 255) as u8;
+    }
+}
+
+fn measure_ticker_width(
+    node: &Node,
+    font: &crate::model::FontChoice,
+    fonts: &mut FontCatalog,
+) -> f32 {
+    crate::font::measure_text(fonts, &node.text, font, &node.style, 100_000.0).width + node.rect.w
 }
 
 fn duplicate_strip(pixmap: Pixmap) -> Pixmap {
@@ -180,14 +238,6 @@ fn duplicate_strip(pixmap: Pixmap) -> Pixmap {
         None,
     );
     doubled
-}
-
-fn pixmap_content_w(rect: &crate::model::Rect, origin: u32) -> u32 {
-    rect.w.round().max(1.0) as u32 + origin.saturating_sub(origin)
-}
-
-fn pixmap_content_h(rect: &crate::model::Rect, _origin: u32) -> u32 {
-    rect.h.round().max(1.0) as u32
 }
 
 fn finish_pixmap(node: &Node, mut pixmap: Pixmap) -> (Pixmap, u32, u32) {
