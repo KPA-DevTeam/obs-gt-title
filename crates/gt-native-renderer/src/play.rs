@@ -415,18 +415,26 @@ impl Transform {
 }
 
 fn apply_storyboards(scene: &Scene, clock: &Clock, node: &Node, transform: &mut Transform) {
+    let canvas = (scene.width, scene.height);
     if let Some(primary) = &clock.primary
         && let Some(storyboard) = scene.storyboards.get(primary.index)
         && storyboard.kind != StoryKind::Continuous
     {
-        apply_storyboard(storyboard, primary.elapsed, false, node, transform);
+        apply_storyboard(storyboard, primary.elapsed, false, canvas, node, transform);
     }
     for storyboard in scene
         .storyboards
         .iter()
         .filter(|storyboard| storyboard.kind == StoryKind::Continuous)
     {
-        apply_storyboard(storyboard, clock.continuous_elapsed, true, node, transform);
+        apply_storyboard(
+            storyboard,
+            clock.continuous_elapsed,
+            true,
+            canvas,
+            node,
+            transform,
+        );
     }
     if let Some(change) = &clock.change {
         let kind = match change.phase {
@@ -438,6 +446,7 @@ fn apply_storyboards(scene: &Scene, clock: &Clock, node: &Node, transform: &mut 
                 &scene.storyboards[index],
                 change.elapsed,
                 false,
+                canvas,
                 node,
                 transform,
             );
@@ -449,6 +458,7 @@ fn apply_storyboard(
     storyboard: &Storyboard,
     elapsed: f32,
     looping: bool,
+    canvas: (f32, f32),
     node: &Node,
     transform: &mut Transform,
 ) {
@@ -463,6 +473,7 @@ fn apply_storyboard(
             animation,
             elapsed,
             looping,
+            canvas,
             node,
             transform,
         );
@@ -474,6 +485,7 @@ fn apply_animation(
     animation: &Animation,
     elapsed: f32,
     looping: bool,
+    canvas: (f32, f32),
     node: &Node,
     transform: &mut Transform,
 ) {
@@ -492,7 +504,7 @@ fn apply_animation(
     let reverse = animation.reverse ^ kind.exits();
     if local < 0.0 && !looping {
         let initial = if reverse { 1.0 } else { 0.0 };
-        apply_progress(kind, animation, initial, node, transform);
+        apply_progress(kind, animation, initial, canvas, node, transform);
         return;
     }
     let linear = if looping {
@@ -502,13 +514,14 @@ fn apply_animation(
     };
     let eased = animation.easing.apply(linear);
     let progress = if reverse { 1.0 - eased } else { eased };
-    apply_progress(kind, animation, progress, node, transform);
+    apply_progress(kind, animation, progress, canvas, node, transform);
 }
 
 fn apply_progress(
     _kind: StoryKind,
     animation: &Animation,
     progress: f32,
+    canvas: (f32, f32),
     node: &Node,
     transform: &mut Transform,
 ) {
@@ -533,12 +546,21 @@ fn apply_progress(
             }
         }
         AnimKind::Fly => {
-            let distance = 1.1 * (1.0 - progress);
+            let remaining = 1.0 - progress;
+            let (canvas_w, canvas_h) = canvas;
             match animation.direction {
-                Direction::Right => transform.tx += node.rect.w * distance,
-                Direction::Top => transform.ty -= node.rect.h * distance,
-                Direction::Bottom => transform.ty += node.rect.h * distance,
-                Direction::Center | Direction::Left => transform.tx -= node.rect.w * distance,
+                Direction::Right => {
+                    transform.tx += (canvas_w - node.rect.x).max(node.rect.w) * remaining;
+                }
+                Direction::Top => {
+                    transform.ty -= (node.rect.y + node.rect.h).max(node.rect.h) * remaining;
+                }
+                Direction::Bottom => {
+                    transform.ty += (canvas_h - node.rect.y).max(node.rect.h) * remaining;
+                }
+                Direction::Center | Direction::Left => {
+                    transform.tx -= (node.rect.x + node.rect.w).max(node.rect.w) * remaining;
+                }
             }
         }
         AnimKind::ZoomFade => {
