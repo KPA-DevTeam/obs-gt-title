@@ -36,15 +36,6 @@ pub fn scene_from_package(package: &Package, mut document: GtDocument) -> Result
             &mut warnings,
         );
     }
-    let mask_targets: std::collections::HashSet<String> = nodes
-        .iter()
-        .filter_map(|node| node.effects.mask.clone())
-        .collect();
-    for node in &mut nodes {
-        if mask_targets.contains(&node.name) {
-            node.is_mask_source = true;
-        }
-    }
     let storyboards = document
         .storyboards
         .iter()
@@ -617,20 +608,25 @@ pub fn blend_of(node: &Node) -> Blend {
 
 pub fn crop_of(node: &Node) -> Option<Crop> {
     let crop = node.effects.crop.as_ref()?;
-    let range = crop.range.as_deref().unwrap_or("0,0,0,0");
+    let range = crop.range.as_deref().unwrap_or("0,0,1,1");
     let (left, top, right, bottom) = parse_padding(range);
-    let feather = crop
+    let raw_feather = crop
         .feather
         .as_deref()
         .and_then(|value| value.split(',').next())
         .and_then(|value| value.trim().parse::<f32>().ok())
         .unwrap_or(0.0)
         .max(0.0);
+    let feather = if raw_feather > 1.0 {
+        (raw_feather / 100.0).min(0.5)
+    } else {
+        raw_feather
+    };
     Some(Crop {
-        left,
-        top,
-        right,
-        bottom,
+        left: left.clamp(0.0, 1.0),
+        top: top.clamp(0.0, 1.0),
+        right: right.clamp(0.0, 1.0),
+        bottom: bottom.clamp(0.0, 1.0),
         feather,
     })
 }
@@ -689,9 +685,15 @@ fn rewrite_brush(attr_str: &str, body: &str) -> Option<String> {
         let bitmap_attrs = find_child_tag_attrs(body, "Bitmap")?;
         let source =
             xml_attr(bitmap_attrs, "Source").or_else(|| xml_attr(bitmap_attrs, "ImageSource"))?;
-        let size_mode = xml_attr(attr_str, "SizeMode")
+        let raw_mode = xml_attr(attr_str, "SizeMode")
+            .or_else(|| xml_attr(attr_str, "BitmapSizeMode"))
             .or_else(|| xml_attr(bitmap_attrs, "SizeMode"))
             .unwrap_or("Stretch");
+        let size_mode = if raw_mode.eq_ignore_ascii_case("Original") {
+            "Normal"
+        } else {
+            raw_mode
+        };
         return Some(format!(
             "<Picture Source=\"{source}\" SizeMode=\"{size_mode}\" />"
         ));

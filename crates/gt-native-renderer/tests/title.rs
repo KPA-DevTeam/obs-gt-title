@@ -365,7 +365,7 @@ fn mask_object_is_auto_hidden_and_clips_target_in_world_space() {
   <Layer Name="L1" Dimensions="100,100,0">
     <Layer.Composition>
       <Composition Width="100" Height="100">
-        <Rectangle Name="MaskRect" Dimensions="40,40,0" Location="30,30,0">
+        <Rectangle Name="MaskRect" Visible="False" Dimensions="40,40,0" Location="30,30,0">
           <Rectangle.Fill><Brush Color="#FFFF0000"/></Rectangle.Fill>
         </Rectangle>
         <Rectangle Name="BlueBox" Dimensions="100,100,0" Location="0,0,0">
