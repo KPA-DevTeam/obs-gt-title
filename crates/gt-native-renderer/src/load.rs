@@ -194,7 +194,7 @@ fn walk_layer(
         },
     };
     let layer_clip = combine_clip(
-        inherited_clip,
+        combine_clip(inherited_clip, Some(layer_bounds)),
         extract_clip_rect(
             &layer.extra_attrs,
             &layer.unknown_children,
