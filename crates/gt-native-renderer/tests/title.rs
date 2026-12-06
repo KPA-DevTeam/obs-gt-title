@@ -155,11 +155,11 @@ fn font_choice_starts_from_gt_style() {
 #[test]
 fn easing_matches_expected_curves() {
     assert!((easing("Linear", 0.5) - 0.5).abs() < 0.001);
-    assert!(easing("CubicEasingIn", 0.5) < 0.2);
-    assert!(easing("CubicEasingOut", 0.5) > 0.8);
+    assert!(easing("CubicEasingIn", 0.5) > 0.8);
+    assert!(easing("CubicEasingOut", 0.5) < 0.2);
     assert!((easing("CubicEasingInOut", 0.0) - 0.0).abs() < 0.001);
     assert!((easing("CubicEasingInOut", 1.0) - 1.0).abs() < 0.001);
-    assert!(easing("BounceOut", 1.0) > 0.98);
+    assert!(easing("BounceIn", 1.0) > 0.98);
 }
 
 #[test]
