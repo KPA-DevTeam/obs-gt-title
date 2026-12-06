@@ -124,18 +124,18 @@ fn content_frames(
             radius,
             picture,
         } => {
-            let (pixmap, origin_x, origin_y) = finish_pixmap(
-                node,
-                draw_shape(
-                    width,
-                    height,
-                    *kind,
-                    fill,
-                    stroke,
-                    *radius,
-                    picture.as_ref(),
-                ),
+            let (shape_pixmap, stroke_pad) = draw_shape(
+                width,
+                height,
+                *kind,
+                fill,
+                stroke,
+                *radius,
+                picture.as_ref(),
             );
+            let (pixmap, shadow_x, shadow_y) = finish_pixmap(node, shape_pixmap);
+            let origin_x = shadow_x + stroke_pad;
+            let origin_y = shadow_y + stroke_pad;
             let content_w = pixmap.width().saturating_sub(origin_x * 2).max(1);
             let content_h = pixmap.height().saturating_sub(origin_y * 2).max(1);
             vec![(pixmap, origin_x, origin_y, content_w, content_h)]
@@ -269,12 +269,27 @@ fn draw_shape(
     stroke: &gt_core::model::Stroke,
     radius: f32,
     picture: Option<&ImageFrame>,
-) -> Pixmap {
-    let mut pixmap = Pixmap::new(width.max(1), height.max(1))
+) -> (Pixmap, u32) {
+    let width = width.max(1);
+    let height = height.max(1);
+    let stroke_pad = if let Some(thickness) = stroke.thickness
+        && thickness > 0.0
+        && matches!(stroke.fill.kind, FillKind::Solid { .. })
+    {
+        (thickness as f32 * 0.5).ceil() as u32
+    } else {
+        0
+    };
+    let mut pixmap = Pixmap::new(width + stroke_pad * 2, height + stroke_pad * 2)
         .unwrap_or_else(|| Pixmap::new(1, 1).expect("1x1 pixmap"));
-    let path = shape_path(kind, pixmap.width() as f32, pixmap.height() as f32, radius);
+    let path = shape_path(kind, width as f32, height as f32, radius);
     let Some(path) = path else {
-        return pixmap;
+        return (pixmap, stroke_pad);
+    };
+    let xform = if stroke_pad > 0 {
+        Transform::from_translate(stroke_pad as f32, stroke_pad as f32)
+    } else {
+        Transform::identity()
     };
     let mut paint = Paint {
         anti_alias: true,
@@ -283,60 +298,29 @@ fn draw_shape(
     match &fill.kind {
         FillKind::Solid { color } => {
             paint.set_color_rgba8(color.r, color.g, color.b, color.a);
-            pixmap.fill_path(
-                &path,
-                &paint,
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
+            pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
         }
         FillKind::LinearGradient { angle, wrap, stops } => {
-            if let Some(shader) = linear_shader(
-                pixmap.width() as f32,
-                pixmap.height() as f32,
-                *angle,
-                wrap,
-                stops,
-            ) {
+            if let Some(shader) = linear_shader(width as f32, height as f32, *angle, wrap, stops) {
                 paint.shader = shader;
-                pixmap.fill_path(
-                    &path,
-                    &paint,
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
+                pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
             }
         }
         FillKind::RadialGradient { wrap, stops } => {
-            if let Some(shader) =
-                radial_shader(pixmap.width() as f32, pixmap.height() as f32, wrap, stops)
-            {
+            if let Some(shader) = radial_shader(width as f32, height as f32, wrap, stops) {
                 paint.shader = shader;
-                pixmap.fill_path(
-                    &path,
-                    &paint,
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
+                pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
             }
         }
         FillKind::Picture { size_mode, .. } => {
             if let Some(frame) = picture {
-                let image = fit_image(
-                    pixmap.width(),
-                    pixmap.height(),
-                    frame,
-                    SizeMode::parse(size_mode.as_deref()),
-                );
+                let image = fit_image(width, height, frame, SizeMode::parse(size_mode.as_deref()));
                 if let Some(mask) = Mask::new(pixmap.width(), pixmap.height()) {
                     let mut mask = mask;
-                    mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+                    mask.fill_path(&path, FillRule::Winding, true, xform);
                     pixmap.draw_pixmap(
-                        0,
-                        0,
+                        stroke_pad as i32,
+                        stroke_pad as i32,
                         image.as_ref(),
                         &PixmapPaint::default(),
                         Transform::identity(),
@@ -358,11 +342,12 @@ fn draw_shape(
         stroke_paint.set_color_rgba8(color.r, color.g, color.b, color.a);
         let stroke = Stroke {
             width: thickness as f32,
+            line_join: tiny_skia::LineJoin::Round,
             ..Stroke::default()
         };
-        pixmap.stroke_path(&path, &stroke_paint, &stroke, Transform::identity(), None);
+        pixmap.stroke_path(&path, &stroke_paint, &stroke, xform, None);
     }
-    pixmap
+    (pixmap, stroke_pad)
 }
 
 fn shape_path(kind: ObjectKind, width: f32, height: f32, radius: f32) -> Option<tiny_skia::Path> {
