@@ -278,10 +278,17 @@ fn walk_layer(
                             }
                             _ => None,
                         };
+                        let mut stroke = object.stroke.clone();
+                        if stroke.thickness.is_none()
+                            && let Some(raw) = object.extra_attrs.get("StrokeThickness")
+                            && let Ok(val) = raw.trim().parse::<f64>()
+                        {
+                            stroke.thickness = Some(val);
+                        }
                         Paint::Shape {
                             kind: object.kind,
                             fill: Box::new(object.fill.clone()),
-                            stroke: Box::new(object.stroke.clone()),
+                            stroke: Box::new(stroke),
                             radius: object.radius.unwrap_or(0.0) as f32,
                             picture,
                         }
@@ -702,11 +709,10 @@ fn rewrite_brush(attr_str: &str, body: &str) -> Option<String> {
         let source =
             xml_attr(bitmap_attrs, "Source").or_else(|| xml_attr(bitmap_attrs, "ImageSource"))?;
         let raw_mode = xml_attr(attr_str, "SizeMode")
-            .or_else(|| xml_attr(attr_str, "BitmapSizeMode"))
             .or_else(|| xml_attr(bitmap_attrs, "SizeMode"))
             .unwrap_or("Stretch");
         let size_mode = if raw_mode.eq_ignore_ascii_case("Original") {
-            "Normal"
+            "Stretch"
         } else {
             raw_mode
         };
