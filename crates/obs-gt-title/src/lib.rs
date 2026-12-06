@@ -257,7 +257,7 @@ impl Sourceable for GtTitleSource {
             generation,
             storyboard,
         }));
-        let source_ptr = source.as_ptr_mut();
+        let source_ptr = unsafe { source.as_ptr_mut() };
         let reg_id = registry::register(Arc::clone(&state), requests.clone(), source_ptr, channel);
         let mut hotkeys = Vec::new();
         for (name, desc, action) in [

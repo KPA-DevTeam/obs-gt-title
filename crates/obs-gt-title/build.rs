@@ -7,6 +7,9 @@ fn main() {
     println!("cargo:rerun-if-changed=src/dock/gt_dock.cpp");
     println!("cargo:rerun-if-env-changed=QT6_DIR");
     println!("cargo:rerun-if-env-changed=Qt6_DIR");
+    println!("cargo:rerun-if-env-changed=QT_ROOT_DIR");
+    println!("cargo:rerun-if-env-changed=Qt6_ROOT");
+    println!("cargo:rerun-if-env-changed=QTDIR");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
@@ -23,19 +26,18 @@ fn main() {
         println!("cargo:rustc-cfg=gt_qt_dock");
     } else {
         println!(
-            "cargo:warning=Qt6 development headers not found; building obs-gt-title without Native Qt6 GT Controller dock"
+            "cargo:warning=Qt6 development headers not found or failed to compile; building obs-gt-title without Native Qt6 GT Controller dock"
         );
     }
 }
 
 fn find_qt6_prefix() -> Option<PathBuf> {
-    for var in ["QT6_DIR", "Qt6_DIR"] {
+    for var in ["QT6_DIR", "Qt6_DIR", "QT_ROOT_DIR", "Qt6_ROOT", "QTDIR"] {
         if let Ok(val) = env::var(var) {
             let p = PathBuf::from(val);
             if p.join("include").exists() {
                 return Some(p);
             }
-            // Handle cmake dir like <prefix>/lib/cmake/Qt6
             if let Some(prefix) = p.parent().and_then(Path::parent).and_then(Path::parent)
                 && prefix.join("include").exists()
             {
@@ -64,18 +66,23 @@ fn build_windows(src: &Path, out_dir: &Path) -> bool {
         None
     });
     let Some(prefix) = prefix else {
+        println!("cargo:warning=Qt6 prefix not found in QT6_DIR/Qt6_DIR/QT_ROOT_DIR/C:\\Qt");
         return false;
     };
     let inc = prefix.join("include");
     let lib = prefix.join("lib");
     if !inc.join("QtWidgets").exists() || !lib.exists() {
+        println!(
+            "cargo:warning=Qt6 prefix '{}' is missing include/QtWidgets or lib",
+            prefix.display()
+        );
         return false;
     }
 
     let obj = out_dir.join("gt_dock.obj");
     let archive = out_dir.join("gt_dock.lib");
 
-    let status = Command::new("cl.exe")
+    let output = Command::new("cl.exe")
         .args([
             "/nologo",
             "/c",
@@ -92,20 +99,44 @@ fn build_windows(src: &Path, out_dir: &Path) -> bool {
         .arg(format!("/I{}", inc.join("QtWidgets").display()))
         .arg(format!("/Fo{}", obj.display()))
         .arg(src)
-        .status();
+        .output();
 
-    if !status.is_ok_and(|s| s.success()) {
-        return false;
+    match output {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            println!(
+                "cargo:warning=cl.exe failed compiling gt_dock.cpp: {} {}",
+                String::from_utf8_lossy(&out.stdout).trim(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+            return false;
+        }
+        Err(err) => {
+            println!("cargo:warning=Failed to invoke cl.exe: {err}");
+            return false;
+        }
     }
 
-    let lib_status = Command::new("lib.exe")
+    let lib_output = Command::new("lib.exe")
         .arg("/nologo")
         .arg(format!("/OUT:{}", archive.display()))
         .arg(&obj)
-        .status();
+        .output();
 
-    if !lib_status.is_ok_and(|s| s.success()) {
-        return false;
+    match lib_output {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            println!(
+                "cargo:warning=lib.exe failed archiving gt_dock.lib: {} {}",
+                String::from_utf8_lossy(&out.stdout).trim(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+            return false;
+        }
+        Err(err) => {
+            println!("cargo:warning=Failed to invoke lib.exe: {err}");
+            return false;
+        }
     }
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
