@@ -358,3 +358,120 @@ fn delayed_transition_out_stays_visible_during_delay() {
         .expect("visible during delay");
     assert!(box_sprite.opacity > 0.95);
 }
+
+#[test]
+fn mask_object_is_auto_hidden_and_clips_target_in_world_space() {
+    let xml = r##"<Composition Width="100" Height="100">
+  <Layer Name="L1" Dimensions="100,100,0">
+    <Layer.Composition>
+      <Composition Width="100" Height="100">
+        <Rectangle Name="MaskRect" Dimensions="40,40,0" Location="30,30,0">
+          <Rectangle.Fill><Brush Color="#FFFF0000"/></Rectangle.Fill>
+        </Rectangle>
+        <Rectangle Name="BlueBox" Dimensions="100,100,0" Location="0,0,0">
+          <Rectangle.Fill><Brush Color="#FF0000FF"/></Rectangle.Fill>
+          <Rectangle.Mask><Mask Object="MaskRect"/></Rectangle.Mask>
+        </Rectangle>
+      </Composition>
+    </Layer.Composition>
+  </Layer>
+</Composition>"##;
+    let title = Session::load_xml(xml, FontCatalog::from_font_bytes(&font_bytes())).expect("load");
+    assert!(
+        !title
+            .sprites()
+            .iter()
+            .any(|s| s.raster_id.contains("MaskRect"))
+    );
+    let blue = title
+        .sprites()
+        .iter()
+        .find(|s| s.raster_id.contains("BlueBox"))
+        .expect("BlueBox sprite");
+    assert!(
+        blue.mask_raster_id
+            .as_deref()
+            .is_some_and(|id| id.contains("MaskRect"))
+    );
+    assert!((blue.mask_x - 30.0).abs() < 0.5);
+    assert!((blue.mask_y - 30.0).abs() < 0.5);
+    assert!((blue.mask_w - 40.0).abs() < 0.5);
+    assert!((blue.mask_h - 40.0).abs() < 0.5);
+}
+
+#[test]
+fn layer_clip_to_bounds_sets_clip_rect_on_child_sprites() {
+    let xml = r##"<Composition Width="200" Height="200">
+  <Layer Name="Clipped" Location="20,10,0" Dimensions="80,60,0" ClipToBounds="True">
+    <Layer.Composition>
+      <Composition Width="80" Height="60">
+        <Rectangle Name="Inner" Dimensions="150,150,0" Location="0,0,0">
+          <Rectangle.Fill><Brush Color="#FF00FF00"/></Rectangle.Fill>
+        </Rectangle>
+      </Composition>
+    </Layer.Composition>
+  </Layer>
+</Composition>"##;
+    let title = Session::load_xml(xml, FontCatalog::from_font_bytes(&font_bytes())).expect("load");
+    let inner = title
+        .sprites()
+        .iter()
+        .find(|s| s.raster_id.contains("Inner"))
+        .expect("Inner sprite");
+    let clip = inner.clip_rect.expect("clip_rect");
+    assert!((clip.x - 20.0).abs() < 0.5);
+    assert!((clip.y - 10.0).abs() < 0.5);
+    assert!((clip.w - 80.0).abs() < 0.5);
+    assert!((clip.h - 60.0).abs() < 0.5);
+}
+
+#[test]
+fn string_parameters_format_clock_and_countdown() {
+    let xml = r##"<Composition Width="400" Height="100">
+  <Layer Name="L1" Dimensions="400,100,0">
+    <Layer.Composition>
+      <Composition Width="400" Height="100">
+        <TextBlock Name="Clock" Dimensions="400,50,0" Location="0,0,0" Text="{0:HH:mm:ss} / {0:3:00 PM|HH:mm:ss}" FontFamily="Roboto" FontSize="24">
+          <TextBlock.Fill><Brush Color="#FFFFFFFF"/></TextBlock.Fill>
+        </TextBlock>
+        <TextBlock Name="Timer" Dimensions="400,50,0" Location="0,50,0" Text="" FontFamily="Roboto" FontSize="24">
+          <TextBlock.Fill><Brush Color="#FFFFFFFF"/></TextBlock.Fill>
+        </TextBlock>
+      </Composition>
+    </Layer.Composition>
+  </Layer>
+</Composition>"##;
+    let mut title =
+        Session::load_xml(xml, FontCatalog::from_font_bytes(&font_bytes())).expect("load");
+    let clock_key = title.fields()[0].key.clone();
+    let timer_key = title.fields()[1].key.clone();
+    let now = gt_native_renderer::DateTime {
+        year: 2026,
+        month: 12,
+        day: 5,
+        weekday: 6,
+        hour: 14,
+        minute: 30,
+        second: 15,
+        millis: 0,
+    };
+    title.refresh_dynamic_text_at(now);
+    assert_eq!(
+        title.node(&clock_key).unwrap().rendered_text,
+        "14:30:15 / 00:29:45"
+    );
+    assert_eq!(
+        title.node(&clock_key).unwrap().text,
+        "{0:HH:mm:ss} / {0:3:00 PM|HH:mm:ss}"
+    );
+    assert!(title.set_countdown(&timer_key, 90.0, Some("mm:ss")));
+    assert_eq!(title.node(&timer_key).unwrap().rendered_text, "01:30");
+    assert!(title.start_countdown(&timer_key));
+    title.tick(5.0);
+    assert_eq!(title.node(&timer_key).unwrap().rendered_text, "01:25");
+    assert!(title.pause_countdown(&timer_key));
+    title.tick(5.0);
+    assert_eq!(title.node(&timer_key).unwrap().rendered_text, "01:25");
+    assert!(title.reset_countdown(&timer_key));
+    assert_eq!(title.node(&timer_key).unwrap().rendered_text, "01:30");
+}

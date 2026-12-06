@@ -5,6 +5,7 @@
 mod composite;
 mod error;
 mod font;
+mod format;
 mod layout;
 mod load;
 mod model;
@@ -13,7 +14,10 @@ mod raster;
 
 pub use error::{Error, Result};
 pub use font::FontCatalog;
-pub use model::{Blend, DrawSprite, FontChoice, Raster, Scene, StoryKind, Storyboard, TextField};
+pub use format::{CountdownTimer, DateTime, evaluate_text};
+pub use model::{
+    Blend, DrawSprite, FontChoice, Raster, Rect, Scene, StoryKind, Storyboard, TextField,
+};
 pub use play::{Transport, easing};
 
 use std::collections::BTreeMap;
@@ -98,6 +102,8 @@ impl Session {
             return false;
         }
         node.text = text.to_string();
+        node.rendered_text =
+            format::evaluate_text(&node.text, format::local_now(), node.countdown.as_ref());
         self.relayout();
         true
     }
@@ -138,8 +144,105 @@ impl Session {
         true
     }
 
+    pub fn set_countdown(&mut self, key: &str, duration_secs: f64, format: Option<&str>) -> bool {
+        let Some(node) = self.scene.nodes.iter_mut().find(|node| node.key == key) else {
+            return false;
+        };
+        node.countdown = Some(CountdownTimer::new(duration_secs, format));
+        node.rendered_text =
+            format::evaluate_text(&node.text, format::local_now(), node.countdown.as_ref());
+        self.relayout();
+        true
+    }
+
+    pub fn start_countdown(&mut self, key: &str) -> bool {
+        let Some(node) = self.scene.nodes.iter_mut().find(|node| node.key == key) else {
+            return false;
+        };
+        let Some(timer) = node.countdown.as_mut() else {
+            return false;
+        };
+        timer.running = true;
+        true
+    }
+
+    pub fn pause_countdown(&mut self, key: &str) -> bool {
+        let Some(node) = self.scene.nodes.iter_mut().find(|node| node.key == key) else {
+            return false;
+        };
+        let Some(timer) = node.countdown.as_mut() else {
+            return false;
+        };
+        timer.running = false;
+        true
+    }
+
+    pub fn reset_countdown(&mut self, key: &str) -> bool {
+        let Some(node) = self.scene.nodes.iter_mut().find(|node| node.key == key) else {
+            return false;
+        };
+        let Some(timer) = node.countdown.as_mut() else {
+            return false;
+        };
+        timer.reset();
+        node.rendered_text =
+            format::evaluate_text(&node.text, format::local_now(), node.countdown.as_ref());
+        self.relayout();
+        true
+    }
+
+    pub fn refresh_dynamic_text_at(&mut self, now: DateTime) -> bool {
+        let mut changed = false;
+        for node in &mut self.scene.nodes {
+            if !is_text(node) {
+                continue;
+            }
+            if !format::has_dynamic_tokens(&node.text) && node.countdown.is_none() {
+                continue;
+            }
+            let next = format::evaluate_text(&node.text, now, node.countdown.as_ref());
+            if next != node.rendered_text {
+                node.rendered_text = next;
+                changed = true;
+            }
+        }
+        if changed {
+            self.relayout();
+        }
+        changed
+    }
+
     pub fn tick(&mut self, seconds: f32) {
-        if self.playback.tick(&mut self.scene, &self.rasters, seconds) {
+        let mut dynamic_changed = false;
+        let mut needs_eval = false;
+        for node in &mut self.scene.nodes {
+            if let Some(timer) = node.countdown.as_mut() {
+                if timer.running {
+                    timer.tick(f64::from(seconds));
+                }
+                needs_eval = true;
+            } else if is_text(node) && format::has_dynamic_tokens(&node.text) {
+                needs_eval = true;
+            }
+        }
+        if needs_eval {
+            let now = format::local_now();
+            for node in &mut self.scene.nodes {
+                if !is_text(node) {
+                    continue;
+                }
+                if !format::has_dynamic_tokens(&node.text) && node.countdown.is_none() {
+                    continue;
+                }
+                let next = format::evaluate_text(&node.text, now, node.countdown.as_ref());
+                if next != node.rendered_text {
+                    node.rendered_text = next;
+                    dynamic_changed = true;
+                }
+            }
+        }
+        let playback_changed = self.playback.tick(&mut self.scene, &self.rasters, seconds);
+        if dynamic_changed || playback_changed {
             self.relayout();
         }
     }

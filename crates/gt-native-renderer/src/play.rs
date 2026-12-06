@@ -93,10 +93,13 @@ impl Playback {
         {
             let duration = storyboard_duration(scene, StoryKind::DataChangeOut);
             if change.elapsed >= duration {
+                let now = crate::format::local_now();
                 let pending = change.pending.clone();
                 for (key, text) in pending {
                     if let Some(node) = scene.nodes.iter_mut().find(|node| node.key == key) {
                         node.text = text;
+                        node.rendered_text =
+                            crate::format::evaluate_text(&node.text, now, node.countdown.as_ref());
                     }
                 }
                 changed = true;
@@ -283,7 +286,7 @@ fn storyboard_duration(scene: &Scene, kind: StoryKind) -> f32 {
 fn build_sprites(scene: &Scene, rasters: &[Raster], clock: &Clock) -> Vec<DrawSprite> {
     let mut sprites = Vec::new();
     for node in &scene.nodes {
-        if !node.visible {
+        if !node.visible || node.is_mask_source {
             continue;
         }
         let raster = pick_raster(node, rasters, clock, scene);
@@ -300,6 +303,8 @@ fn build_sprites(scene: &Scene, rasters: &[Raster], clock: &Clock) -> Vec<DrawSp
         if src_w == 0 || src_h == 0 {
             continue;
         }
+        let (mask_raster_id, mask_x, mask_y, mask_w, mask_h) =
+            resolve_mask(scene, rasters, clock, node);
         sprites.push(DrawSprite {
             raster_id: raster.id.clone(),
             x,
@@ -319,9 +324,39 @@ fn build_sprites(scene: &Scene, rasters: &[Raster], clock: &Clock) -> Vec<DrawSp
                 Blend::Replace => Blend::Replace,
                 Blend::Normal => Blend::Normal,
             },
+            mask_raster_id,
+            mask_x,
+            mask_y,
+            mask_w,
+            mask_h,
+            clip_rect: node.clip_rect,
         });
     }
     sprites
+}
+
+fn resolve_mask(
+    scene: &Scene,
+    rasters: &[Raster],
+    clock: &Clock,
+    node: &Node,
+) -> (Option<String>, f32, f32, f32, f32) {
+    let Some(mask_name) = node.effects.mask.as_deref() else {
+        return (None, 0.0, 0.0, 0.0, 0.0);
+    };
+    let Some(mask_node) = scene.nodes.iter().find(|n| n.name == mask_name) else {
+        return (None, 0.0, 0.0, 0.0, 0.0);
+    };
+    let Some(mask_raster) = pick_raster(mask_node, rasters, clock, scene) else {
+        return (None, 0.0, 0.0, 0.0, 0.0);
+    };
+    let mut mask_xform = Transform::identity();
+    apply_storyboards(scene, clock, mask_node, &mut mask_xform);
+    let mask_x = mask_node.rect.x + mask_xform.tx - mask_raster.content_x as f32;
+    let mask_y = mask_node.rect.y + mask_xform.ty - mask_raster.content_y as f32;
+    let mask_w = (mask_raster.width as f32).max(1.0);
+    let mask_h = (mask_raster.height as f32).max(1.0);
+    (Some(mask_raster.id.clone()), mask_x, mask_y, mask_w, mask_h)
 }
 
 fn pick_raster<'a>(
