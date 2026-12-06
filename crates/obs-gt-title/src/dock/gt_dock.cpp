@@ -325,34 +325,44 @@ void rebuild_cards(DockState *state) {
         return;
     }
 
-    int cols = state->gridMode ? 3 : 1;
+    int availW = state->cardsContainer->width();
+    int cols = 1;
+    if (state->gridMode) {
+        if (availW >= 420) {
+            cols = 3;
+        } else if (availW >= 270) {
+            cols = 2;
+        }
+    }
     for (size_t i = 0; i < visible.size(); ++i) {
         const SourceItem &item = *visible[i];
         SourceItem itemCopy = item;
 
         auto *card = new QFrame(state->cardsContainer);
         card->setContextMenuPolicy(Qt::CustomContextMenu);
+        card->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         QString accent = item.active ? "#10b981" : "#3b82f6";
         card->setStyleSheet(QString(
             "QFrame { background: #182231; border: 1px solid #263549; "
-            "border-left: 3px solid %1; border-radius: 6px; }"
+            "border-left: 3px solid %1; border-radius: 5px; }"
             "QFrame:hover { border-color: #3b4f6b; border-left: 3px solid %1; }"
         ).arg(accent));
 
         auto *cardLayout = new QVBoxLayout(card);
-        cardLayout->setContentsMargins(10, 8, 8, 8);
-        cardLayout->setSpacing(6);
+        cardLayout->setContentsMargins(7, 5, 6, 6);
+        cardLayout->setSpacing(4);
 
         auto *topRow = new QHBoxLayout();
-        topRow->setSpacing(4);
+        topRow->setSpacing(2);
         auto *titleLbl = new QLabel(item.name, card);
-        titleLbl->setStyleSheet("border: none; color: #e2e8f0; font-weight: 600; font-size: 12px;");
+        titleLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        titleLbl->setStyleSheet("border: none; color: #e2e8f0; font-weight: 600; font-size: 11px;");
         topRow->addWidget(titleLbl, 1);
 
         auto *menuBtn = new QPushButton("\xE2\x8B\xAE", card);
-        menuBtn->setFixedSize(22, 22);
+        menuBtn->setFixedSize(20, 20);
         menuBtn->setStyleSheet(
-            "QPushButton { background: transparent; border: none; color: #94a3b8; font-size: 14px; }"
+            "QPushButton { background: transparent; border: none; padding: 0px; color: #94a3b8; font-size: 13px; }"
             "QPushButton:hover { color: #f8fafc; background: #263549; border-radius: 3px; }"
         );
         QWidget *dockRoot = state->root;
@@ -366,19 +376,19 @@ void rebuild_cards(DockState *state) {
         cardLayout->addLayout(topRow);
 
         auto *btnRow = new QHBoxLayout();
-        btnRow->setSpacing(6);
+        btnRow->setSpacing(4);
 
         auto *inBtn = new QPushButton(item.active ? "\xE2\x96\xA0 OUT" : "\xE2\x96\xB6 IN", card);
-        inBtn->setFixedHeight(28);
+        inBtn->setFixedHeight(24);
         if (item.active) {
             inBtn->setStyleSheet(
-                "QPushButton { background: #dc2626; color: #ffffff; border: none; "
+                "QPushButton { background: #dc2626; color: #ffffff; border: none; padding: 0px 6px; "
                 "border-radius: 4px; font-weight: 700; font-size: 11px; }"
                 "QPushButton:hover { background: #ef4444; }"
             );
         } else {
             inBtn->setStyleSheet(
-                "QPushButton { background: #10b981; color: #ffffff; border: none; "
+                "QPushButton { background: #10b981; color: #ffffff; border: none; padding: 0px 6px; "
                 "border-radius: 4px; font-weight: 700; font-size: 11px; }"
                 "QPushButton:hover { background: #059669; }"
             );
@@ -390,11 +400,11 @@ void rebuild_cards(DockState *state) {
         btnRow->addWidget(inBtn, 1);
 
         auto *chBtn = new QPushButton(channel_label(item.channel), card);
-        chBtn->setFixedSize(36, 28);
+        chBtn->setFixedSize(30, 24);
         chBtn->setToolTip("Click to cycle Overlay Channel (O1-O4)");
         chBtn->setStyleSheet(
-            "QPushButton { background: #0f1722; color: #cbd5e1; border: 1px solid #334155; "
-            "border-radius: 4px; font-weight: 600; font-size: 11px; }"
+            "QPushButton { background: #0f1722; color: #cbd5e1; border: 1px solid #334155; padding: 0px; "
+            "border-radius: 4px; font-weight: 600; font-size: 10px; }"
             "QPushButton:hover { border-color: #60a5fa; color: #ffffff; }"
         );
         uint8_t nextCh = (item.channel + 1) % 5;
@@ -428,6 +438,8 @@ extern "C" void *gt_dock_create(void *parent_ptr) {
     auto *parent = static_cast<QWidget *>(parent_ptr);
     auto *root = new QWidget(parent);
     root->setObjectName("gt_title_controller_widget");
+    root->setMinimumWidth(150);
+    root->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
     root->setStyleSheet(
         "QWidget#gt_title_controller_widget { background: #0f1722; color: #e2e8f0; }"
         "QScrollArea { background: transparent; border: none; }"
@@ -438,16 +450,16 @@ extern "C" void *gt_dock_create(void *parent_ptr) {
     QObject::connect(root, &QObject::destroyed, [state]() { delete state; });
 
     auto *mainLayout = new QVBoxLayout(root);
-    mainLayout->setContentsMargins(8, 8, 8, 8);
-    mainLayout->setSpacing(8);
+    mainLayout->setContentsMargins(6, 6, 6, 6);
+    mainLayout->setSpacing(5);
 
-    // Top bar: File, Controller, Data Sources, Settings
+    // Top bar: File, Controller, Data Sources
     auto *topBar = new QHBoxLayout();
-    topBar->setSpacing(6);
+    topBar->setSpacing(4);
 
     QString tabStyle =
         "QPushButton { background: #182231; color: #cbd5e1; border: 1px solid #2a394e; "
-        "border-radius: 5px; padding: 6px 12px; font-weight: 600; font-size: 12px; }"
+        "border-radius: 4px; padding: 3px 7px; font-weight: 600; font-size: 11px; }"
         "QPushButton:hover { background: #223044; color: #ffffff; }"
         "QPushButton:checked { background: #1e3a5f; border-color: #3b82f6; color: #ffffff; }";
 
@@ -474,17 +486,27 @@ extern "C" void *gt_dock_create(void *parent_ptr) {
         QObject::connect(refreshAct, &QAction::triggered, [state]() {
             refresh_if_changed(state, true);
         });
+        QAction *allOutAct = menu.addAction("All OUT");
+        QObject::connect(allOutAct, &QAction::triggered, [state]() {
+            for (const SourceItem &item : state->items) {
+                if (item.active) {
+                    gt_bridge_play_out(item.id);
+                }
+            }
+        });
         menu.exec(fileBtn->mapToGlobal(QPoint(0, fileBtn->height())));
     });
     topBar->addWidget(fileBtn);
 
-    auto *ctrlTabBtn = new QPushButton("Controller", root);
+    auto *ctrlTabBtn = new QPushButton("Ctrl", root);
+    ctrlTabBtn->setToolTip("Controller");
     ctrlTabBtn->setCheckable(true);
     ctrlTabBtn->setChecked(true);
     ctrlTabBtn->setStyleSheet(tabStyle);
     topBar->addWidget(ctrlTabBtn);
 
-    auto *dsTabBtn = new QPushButton("Data Sources", root);
+    auto *dsTabBtn = new QPushButton("Data", root);
+    dsTabBtn->setToolTip("Data Sources");
     dsTabBtn->setCheckable(true);
     dsTabBtn->setStyleSheet(tabStyle);
     topBar->addWidget(dsTabBtn);
@@ -493,47 +515,54 @@ extern "C" void *gt_dock_create(void *parent_ptr) {
     mainLayout->addLayout(topBar);
 
     auto *stack = new QStackedWidget(root);
+    stack->setMinimumWidth(0);
     mainLayout->addWidget(stack, 1);
 
     // Page 0: Controller
     auto *controllerPage = new QWidget(stack);
     auto *ctrlLayout = new QVBoxLayout(controllerPage);
     ctrlLayout->setContentsMargins(0, 0, 0, 0);
-    ctrlLayout->setSpacing(8);
+    ctrlLayout->setSpacing(5);
 
     auto *headerBar = new QHBoxLayout();
-    headerBar->setSpacing(6);
+    headerBar->setSpacing(4);
 
     state->countLabel = new QLabel("GT Items (0)", controllerPage);
-    state->countLabel->setStyleSheet("color: #f8fafc; font-weight: 700; font-size: 13px;");
+    state->countLabel->setStyleSheet("color: #f8fafc; font-weight: 700; font-size: 11px;");
     headerBar->addWidget(state->countLabel);
-    headerBar->addStretch();
 
     state->searchEdit = new QLineEdit(controllerPage);
-    state->searchEdit->setPlaceholderText("Search items...");
-    state->searchEdit->setFixedWidth(160);
+    state->searchEdit->setPlaceholderText("Search...");
+    state->searchEdit->setMinimumWidth(40);
+    state->searchEdit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     state->searchEdit->setStyleSheet(
         "QLineEdit { background: #141c28; color: #f8fafc; border: 1px solid #2a394e; "
-        "border-radius: 5px; padding: 5px 8px; font-size: 12px; }"
+        "border-radius: 4px; padding: 3px 6px; font-size: 11px; }"
         "QLineEdit:focus { border-color: #3b82f6; }"
     );
     QObject::connect(state->searchEdit, &QLineEdit::textChanged, [state]() {
         rebuild_cards(state);
     });
-    headerBar->addWidget(state->searchEdit);
+    headerBar->addWidget(state->searchEdit, 1);
+
+    QString iconBtnStyle =
+        "QPushButton { background: #182231; color: #cbd5e1; border: 1px solid #2a394e; "
+        "border-radius: 4px; padding: 0px; font-size: 11px; }"
+        "QPushButton:hover { background: #223044; color: #ffffff; }"
+        "QPushButton:checked { background: #1e3a5f; border-color: #3b82f6; color: #ffffff; }";
 
     state->gridBtn = new QPushButton("\xE2\x8A\x9E", controllerPage);
     state->gridBtn->setCheckable(true);
     state->gridBtn->setChecked(true);
-    state->gridBtn->setFixedSize(28, 28);
+    state->gridBtn->setFixedSize(22, 22);
     state->gridBtn->setToolTip("Grid View");
-    state->gridBtn->setStyleSheet(tabStyle);
+    state->gridBtn->setStyleSheet(iconBtnStyle);
 
     state->listBtn = new QPushButton("\xE2\x98\xB0", controllerPage);
     state->listBtn->setCheckable(true);
-    state->listBtn->setFixedSize(28, 28);
+    state->listBtn->setFixedSize(22, 22);
     state->listBtn->setToolTip("List View");
-    state->listBtn->setStyleSheet(tabStyle);
+    state->listBtn->setStyleSheet(iconBtnStyle);
 
     QObject::connect(state->gridBtn, &QPushButton::clicked, [state]() {
         state->gridMode = true;
@@ -550,28 +579,17 @@ extern "C" void *gt_dock_create(void *parent_ptr) {
     headerBar->addWidget(state->gridBtn);
     headerBar->addWidget(state->listBtn);
 
-    auto *allOutBtn = new QPushButton("All OUT", controllerPage);
-    allOutBtn->setFixedHeight(28);
-    allOutBtn->setStyleSheet(tabStyle);
-    QObject::connect(allOutBtn, &QPushButton::clicked, [state]() {
-        for (const SourceItem &item : state->items) {
-            if (item.active) {
-                gt_bridge_play_out(item.id);
-            }
-        }
-    });
-    headerBar->addWidget(allOutBtn);
-
     ctrlLayout->addLayout(headerBar);
 
     auto *scroll = new QScrollArea(controllerPage);
     scroll->setWidgetResizable(true);
+    scroll->setMinimumWidth(0);
     scroll->setFrameShape(QFrame::NoFrame);
     state->cardsContainer = new QWidget(scroll);
     state->cardsContainer->setStyleSheet("background: transparent;");
     state->cardsLayout = new QGridLayout(state->cardsContainer);
     state->cardsLayout->setContentsMargins(0, 0, 0, 0);
-    state->cardsLayout->setSpacing(8);
+    state->cardsLayout->setSpacing(5);
     scroll->setWidget(state->cardsContainer);
     ctrlLayout->addWidget(scroll, 1);
 
@@ -585,8 +603,9 @@ extern "C" void *gt_dock_create(void *parent_ptr) {
         "Coming in Milestone 3: bind spreadsheet columns directly to GT Title TextBlocks\n"
         "with live Prev/Next row controls and automatic polling.",
         dsPage);
+    dsNote->setWordWrap(true);
     dsNote->setAlignment(Qt::AlignCenter);
-    dsNote->setStyleSheet("color: #94a3b8; font-size: 12px; padding: 24px;");
+    dsNote->setStyleSheet("color: #94a3b8; font-size: 11px; padding: 12px;");
     dsLayout->addWidget(dsNote);
     stack->addWidget(dsPage);
 
