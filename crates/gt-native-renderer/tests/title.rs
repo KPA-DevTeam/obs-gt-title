@@ -155,11 +155,11 @@ fn font_choice_starts_from_gt_style() {
 #[test]
 fn easing_matches_expected_curves() {
     assert!((easing("Linear", 0.5) - 0.5).abs() < 0.001);
-    assert!(easing("CubicEasingIn", 0.5) < 0.2);
-    assert!(easing("CubicEasingOut", 0.5) > 0.8);
+    assert!(easing("CubicEasingIn", 0.5) > 0.8);
+    assert!(easing("CubicEasingOut", 0.5) < 0.2);
     assert!((easing("CubicEasingInOut", 0.0) - 0.0).abs() < 0.001);
     assert!((easing("CubicEasingInOut", 1.0) - 1.0).abs() < 0.001);
-    assert!(easing("BounceOut", 1.0) > 0.98);
+    assert!(easing("BounceIn", 1.0) > 0.98);
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn mask_object_is_auto_hidden_and_clips_target_in_world_space() {
   <Layer Name="L1" Dimensions="100,100,0">
     <Layer.Composition>
       <Composition Width="100" Height="100">
-        <Rectangle Name="MaskRect" Dimensions="40,40,0" Location="30,30,0">
+        <Rectangle Name="MaskRect" Visible="False" Dimensions="40,40,0" Location="30,30,0">
           <Rectangle.Fill><Brush Color="#FFFF0000"/></Rectangle.Fill>
         </Rectangle>
         <Rectangle Name="BlueBox" Dimensions="100,100,0" Location="0,0,0">

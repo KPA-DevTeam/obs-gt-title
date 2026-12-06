@@ -564,8 +564,8 @@ fn apply_crop(pixmap: &mut Pixmap, crop: crate::model::Crop) {
             let mut factor = 1.0_f32;
             factor *= edge_factor(u, crop.left, crop.feather);
             factor *= edge_factor(v, crop.top, crop.feather);
-            factor *= edge_factor(1.0 - u, crop.right, crop.feather);
-            factor *= edge_factor(1.0 - v, crop.bottom, crop.feather);
+            factor *= edge_factor(1.0 - u, 1.0 - crop.right, crop.feather);
+            factor *= edge_factor(1.0 - v, 1.0 - crop.bottom, crop.feather);
             let index = ((y * width + x) * 4) as usize;
             for channel in 0..4 {
                 data[index + channel] = (data[index + channel] as f32 * factor).round() as u8;

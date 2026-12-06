@@ -196,11 +196,13 @@ impl Easing {
         let t = t.clamp(0.0, 1.0);
         match self {
             Self::Linear => t,
-            Self::CubicIn => t * t * t,
-            Self::CubicOut => {
+            // In vMix GT, CubicEasingIn eases smoothly into resting position (decelerates at end),
+            // and CubicEasingOut eases out of resting position (accelerates from start).
+            Self::CubicIn => {
                 let u = 1.0 - t;
                 1.0 - u * u * u
             }
+            Self::CubicOut => t * t * t,
             Self::CubicInOut => {
                 if t < 0.5 {
                     4.0 * t * t * t
@@ -209,8 +211,8 @@ impl Easing {
                     1.0 - u * u * u / 2.0
                 }
             }
-            Self::BounceOut => bounce_out(t),
-            Self::BounceIn => 1.0 - bounce_out(1.0 - t),
+            Self::BounceIn => bounce_out(t),
+            Self::BounceOut => 1.0 - bounce_out(1.0 - t),
         }
     }
 }
@@ -325,6 +327,7 @@ pub struct Node {
     pub names: Vec<String>,
     pub authored: Rect,
     pub rect: Rect,
+    pub layer_rect: Rect,
     pub rotation: f32,
     pub opacity: f32,
     pub visible: bool,

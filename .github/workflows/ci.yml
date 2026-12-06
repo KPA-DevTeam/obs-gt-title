@@ -32,7 +32,7 @@ jobs:
       - run: |
           sudo add-apt-repository ppa:obsproject/obs-studio
           sudo apt-get update
-          sudo apt-get install -y obs-studio libxcb-randr0-dev libxcb-ewmh-dev libclang-dev
+          sudo apt-get install -y obs-studio libxcb-randr0-dev libxcb-ewmh-dev libclang-dev qt6-base-dev pkg-config
       - run: cargo test -p gt-native-renderer
       - run: cargo clippy -p obs-gt-title --no-deps -- -D warnings
       - run: cargo build -p obs-gt-title --release
@@ -50,6 +50,13 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2022_64'
       - run: choco install obs-studio llvm innosetup -y
       - run: cargo test -p gt-native-renderer
       - run: cargo clippy -p obs-gt-title --no-deps -- -D warnings
@@ -69,7 +76,7 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: brew install --cask obs
+      - run: brew install --cask obs && brew install qt@6
       - run: cargo test -p gt-native-renderer
         env:
           DYLD_FALLBACK_FRAMEWORK_PATH: /Applications/OBS.app/Contents/Frameworks

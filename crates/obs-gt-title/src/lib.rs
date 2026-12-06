@@ -3,9 +3,12 @@
 //! File loading runs on a worker thread. Raster uploads and draws stay on the
 //! graphics thread, which is where OBS requires texture lifetime to be managed.
 
-use std::ffi::{CStr, CString};
+mod dock;
+mod registry;
+
+use std::ffi::{CStr, CString, c_void};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
 use gt_native_renderer::{
@@ -23,8 +26,8 @@ use obs_wrapper::obs_sys::{
     gs_effect_create, gs_effect_destroy, gs_effect_get_param_by_name, gs_effect_loop,
     gs_effect_set_texture, gs_effect_set_vec4, gs_matrix_pop, gs_matrix_push, gs_matrix_rotaa4f,
     gs_matrix_scale3f, gs_matrix_translate3f, gs_reset_blend_state, obs_data_set_obj,
-    obs_enter_graphics, obs_get_locale, obs_leave_graphics, obs_source_get_settings,
-    obs_source_update_properties,
+    obs_enter_graphics, obs_get_locale, obs_hotkey_register_source, obs_hotkey_unregister,
+    obs_leave_graphics, obs_source_get_settings, obs_source_update_properties,
 };
 use obs_wrapper::prelude::*;
 use obs_wrapper::properties::{
@@ -38,6 +41,7 @@ uniform float4x4 ViewProj;
 uniform texture2d image;
 uniform texture2d mask_image;
 uniform float4 color;
+uniform float4 sprite_size;
 uniform float4 xform_pos;
 uniform float4 xform_rs;
 uniform float4 mask_rect;
@@ -65,7 +69,7 @@ FragData VSDefault(VertData vert_in)
     FragData vert_out;
     vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
     vert_out.uv  = vert_in.uv;
-    float2 p = vert_in.pos.xy + xform_pos.xy;
+    float2 p = vert_in.pos.xy * sprite_size.xy + xform_pos.xy;
     p *= xform_rs.zw;
     float2 r = float2(
         p.x * xform_rs.x - p.y * xform_rs.y,
@@ -121,16 +125,16 @@ struct GtTitleModule {
     context: ModuleRef,
 }
 
-struct SourceState {
-    session: Option<Session>,
-    path: String,
-    generation: u64,
-    storyboard: String,
+pub(crate) struct SourceState {
+    pub(crate) session: Option<Session>,
+    pub(crate) path: String,
+    pub(crate) generation: u64,
+    pub(crate) storyboard: String,
 }
 
-struct LoadRequest {
-    generation: u64,
-    path: String,
+pub(crate) struct LoadRequest {
+    pub(crate) generation: u64,
+    pub(crate) path: String,
 }
 
 enum LoadResult {
@@ -151,9 +155,64 @@ struct GpuSprite {
     texture: GraphicsTexture,
 }
 
+enum HotkeyAction {
+    TransitionIn(u64),
+    TransitionOut(u64),
+    NextPage(u64),
+    PrevPage(u64),
+    Page(u64, usize),
+}
+
+struct HotkeyBinding {
+    id: obs_sys::obs_hotkey_id,
+    data: *mut HotkeyAction,
+}
+
+unsafe extern "C" fn hotkey_callback(
+    data: *mut c_void,
+    _id: obs_sys::obs_hotkey_id,
+    _hotkey: *mut obs_sys::obs_hotkey_t,
+    pressed: bool,
+) {
+    if !pressed || data.is_null() {
+        return;
+    }
+    let action = unsafe { &*(data as *const HotkeyAction) };
+    match *action {
+        HotkeyAction::TransitionIn(reg_id) => registry::play_in(reg_id),
+        HotkeyAction::TransitionOut(reg_id) => registry::play_out(reg_id),
+        HotkeyAction::NextPage(reg_id) => registry::step_page(reg_id, 1),
+        HotkeyAction::PrevPage(reg_id) => registry::step_page(reg_id, -1),
+        HotkeyAction::Page(reg_id, page) => registry::play_page_number(reg_id, page),
+    }
+}
+
+fn bind_hotkey(
+    source_ptr: *mut obs_sys::obs_source_t,
+    name: &str,
+    description: &str,
+    action: HotkeyAction,
+) -> Option<HotkeyBinding> {
+    let c_name = CString::new(name).ok()?;
+    let c_desc = CString::new(description).ok()?;
+    let data = Box::into_raw(Box::new(action));
+    let id = unsafe {
+        obs_hotkey_register_source(
+            source_ptr,
+            c_name.as_ptr(),
+            c_desc.as_ptr(),
+            Some(hotkey_callback),
+            data.cast(),
+        )
+    };
+    Some(HotkeyBinding { id, data })
+}
+
 struct GtTitleSource {
     source: SourceRef,
-    state: Mutex<SourceState>,
+    state: Arc<Mutex<SourceState>>,
+    reg_id: u64,
+    hotkeys: Vec<HotkeyBinding>,
     requests: Sender<LoadRequest>,
     results: Receiver<LoadResult>,
     textures: Vec<GpuSprite>,
@@ -181,6 +240,11 @@ impl Sourceable for GtTitleSource {
         }
         let path = read_string(&create.settings, "file").unwrap_or_default();
         let storyboard = read_string(&create.settings, "storyboard").unwrap_or_default();
+        let channel = create
+            .settings
+            .get::<i64>("overlay_channel")
+            .unwrap_or(1)
+            .clamp(0, 4) as u8;
         let generation = u64::from(!path.is_empty());
         if generation == 1 {
             let _ = requests.send(LoadRequest {
@@ -188,14 +252,56 @@ impl Sourceable for GtTitleSource {
                 path: path.clone(),
             });
         }
+        let state = Arc::new(Mutex::new(SourceState {
+            session: None,
+            path,
+            generation,
+            storyboard,
+        }));
+        let source_ptr = unsafe { source.as_ptr_mut() };
+        let reg_id = registry::register(Arc::clone(&state), requests.clone(), source_ptr, channel);
+        let mut hotkeys = Vec::new();
+        for (name, desc, action) in [
+            (
+                "gt_title.transition_in",
+                "Transition In",
+                HotkeyAction::TransitionIn(reg_id),
+            ),
+            (
+                "gt_title.transition_out",
+                "Transition Out",
+                HotkeyAction::TransitionOut(reg_id),
+            ),
+            (
+                "gt_title.next_page",
+                "Next Page",
+                HotkeyAction::NextPage(reg_id),
+            ),
+            (
+                "gt_title.prev_page",
+                "Previous Page",
+                HotkeyAction::PrevPage(reg_id),
+            ),
+        ] {
+            if let Some(binding) = bind_hotkey(source_ptr, name, desc, action) {
+                hotkeys.push(binding);
+            }
+        }
+        for page in 1..=10 {
+            if let Some(binding) = bind_hotkey(
+                source_ptr,
+                &format!("gt_title.page_{page}"),
+                &format!("Page {page}"),
+                HotkeyAction::Page(reg_id, page),
+            ) {
+                hotkeys.push(binding);
+            }
+        }
         Self {
             source,
-            state: Mutex::new(SourceState {
-                session: None,
-                path,
-                generation,
-                storyboard,
-            }),
+            state,
+            reg_id,
+            hotkeys,
             requests,
             results,
             textures: Vec::new(),
@@ -207,6 +313,15 @@ impl Sourceable for GtTitleSource {
 
 impl Drop for GtTitleSource {
     fn drop(&mut self) {
+        for binding in self.hotkeys.drain(..) {
+            unsafe {
+                obs_hotkey_unregister(binding.id);
+                if !binding.data.is_null() {
+                    drop(Box::from_raw(binding.data));
+                }
+            }
+        }
+        registry::unregister(self.reg_id);
         if self.effect.is_null() {
             return;
         }
@@ -255,6 +370,7 @@ impl GetDefaultsSource for GtTitleSource {
         settings.set_default::<bool>("reload", false);
         settings.set_default::<bool>("play_out", false);
         settings.set_default::<ObsString>("storyboard", "");
+        settings.set_default::<i64>("overlay_channel", 1);
     }
 }
 
@@ -268,6 +384,18 @@ impl GetPropertiesSource for GtTitleSource {
             PathProp::new(PathType::File).with_filter(obs_string!("GT Title (*.gtzip *.gtxml)")),
         );
         properties.add(obs_string!("reload"), obs_text(ui.reload), BoolProp);
+        {
+            let mut ch_list = properties.add_list::<i64>(
+                obs_string!("overlay_channel"),
+                obs_text(ui.overlay_channel),
+                false,
+            );
+            ch_list.push(obs_string!("None"), 0);
+            ch_list.push(obs_string!("O1"), 1);
+            ch_list.push(obs_string!("O2"), 2);
+            ch_list.push(obs_string!("O3"), 3);
+            ch_list.push(obs_string!("O4"), 4);
+        }
         let boards_and_fields = {
             let state = lock(&self.state);
             state.session.as_ref().map(|session| {
@@ -326,6 +454,11 @@ impl UpdateSource for GtTitleSource {
         let play_out = take_bool(settings, "play_out");
         let path = read_string(settings, "file").unwrap_or_default();
         let storyboard = read_string(settings, "storyboard").unwrap_or_default();
+        let channel = settings
+            .get::<i64>("overlay_channel")
+            .unwrap_or(1)
+            .clamp(0, 4) as u8;
+        registry::sync_channel(self.reg_id, channel);
         let mut state = lock(&self.state);
         let path_changed = path != state.path;
         if path_changed {
@@ -340,6 +473,7 @@ impl UpdateSource for GtTitleSource {
             if path_changed {
                 state.generation = state.generation.wrapping_add(1);
                 state.session = None;
+                registry::bump_revision();
             }
             return;
         }
@@ -362,6 +496,7 @@ impl UpdateSource for GtTitleSource {
             }
             apply_overrides(session, settings, false);
         }
+        registry::bump_revision();
     }
 }
 
@@ -426,6 +561,7 @@ impl VideoTickSource for GtTitleSource {
             }
         }
         if refresh {
+            registry::bump_revision();
             unsafe { obs_source_update_properties(self.source.as_ptr_mut()) }
         }
     }
@@ -567,6 +703,14 @@ impl Module for GtTitleModule {
         true
     }
 
+    fn post_load(&mut self) {
+        dock::register_dock();
+    }
+
+    fn unload(&mut self) {
+        dock::unregister_dock();
+    }
+
     fn description() -> ObsString {
         obs_string!("vMix GT Title native renderer plugin")
     }
@@ -585,6 +729,7 @@ obs_register_module!(GtTitleModule);
 struct UiText {
     file: &'static str,
     reload: &'static str,
+    overlay_channel: &'static str,
     storyboard: &'static str,
     text_suffix: &'static str,
     font_suffix: &'static str,
@@ -597,6 +742,7 @@ impl UiText {
             Self {
                 file: "GT Title ファイル",
                 reload: "再読み込み",
+                overlay_channel: "オーバーレイチャンネル",
                 storyboard: "ストーリーボード",
                 text_suffix: "テキスト",
                 font_suffix: "フォント",
@@ -606,6 +752,7 @@ impl UiText {
             Self {
                 file: "GT Title File",
                 reload: "Reload",
+                overlay_channel: "Overlay Channel",
                 storyboard: "Storyboard",
                 text_suffix: "Text",
                 font_suffix: "Font",
@@ -645,10 +792,14 @@ fn load_worker(requests: Receiver<LoadRequest>, results: Sender<LoadResult>) {
     }
 }
 
-fn lock(state: &Mutex<SourceState>) -> MutexGuard<'_, SourceState> {
+pub(crate) fn lock(state: &Mutex<SourceState>) -> MutexGuard<'_, SourceState> {
     state
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(crate) fn setting_key_cstr(prefix: &str, key: &str) -> Option<CString> {
+    CString::new(setting_key(prefix, key)).ok()
 }
 
 fn read_string(settings: &DataObj, key: &str) -> Option<String> {
@@ -881,12 +1032,14 @@ fn draw_sprites(effect: *mut obs_sys::gs_effect_t, textures: &[GpuSprite], sprit
         let image = gs_effect_get_param_by_name(effect, c"image".as_ptr());
         let mask_image = gs_effect_get_param_by_name(effect, c"mask_image".as_ptr());
         let color = gs_effect_get_param_by_name(effect, c"color".as_ptr());
+        let sprite_size = gs_effect_get_param_by_name(effect, c"sprite_size".as_ptr());
         let xform_pos = gs_effect_get_param_by_name(effect, c"xform_pos".as_ptr());
         let xform_rs = gs_effect_get_param_by_name(effect, c"xform_rs".as_ptr());
         let mask_rect = gs_effect_get_param_by_name(effect, c"mask_rect".as_ptr());
         let clip_rect = gs_effect_get_param_by_name(effect, c"clip_rect".as_ptr());
         if image.is_null()
             || color.is_null()
+            || sprite_size.is_null()
             || xform_pos.is_null()
             || xform_rs.is_null()
             || clip_rect.is_null()
@@ -915,6 +1068,7 @@ fn draw_sprites(effect: *mut obs_sys::gs_effect_t, textures: &[GpuSprite], sprit
             };
             let opacity = sprite.opacity.clamp(0.0, 1.0);
             let tint = vec4_of([opacity, opacity, opacity, opacity]);
+            let size_vec = vec4_of([sprite.src_w as f32, sprite.src_h as f32, 0.0, 0.0]);
             let rad = sprite.rotation_deg.to_radians();
             let pos_vec = vec4_of([
                 sprite.x - sprite.center_x,
@@ -928,6 +1082,7 @@ fn draw_sprites(effect: *mut obs_sys::gs_effect_t, textures: &[GpuSprite], sprit
                 None => vec4_of([-1.0e9, -1.0e9, 1.0e9, 1.0e9]),
             };
             gs_effect_set_vec4(color, &tint);
+            gs_effect_set_vec4(sprite_size, &size_vec);
             gs_effect_set_vec4(xform_pos, &pos_vec);
             gs_effect_set_vec4(xform_rs, &rs_vec);
             gs_effect_set_vec4(clip_rect, &clip_vec);
