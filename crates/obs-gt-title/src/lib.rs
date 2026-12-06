@@ -36,7 +36,12 @@ use obs_wrapper::wrapper::PtrWrapper;
 const EFFECT: &str = r#"
 uniform float4x4 ViewProj;
 uniform texture2d image;
+uniform texture2d mask_image;
 uniform float4 color;
+uniform float4 xform_pos;
+uniform float4 xform_rs;
+uniform float4 mask_rect;
+uniform float4 clip_rect;
 
 sampler_state def_sampler {
     Filter   = Linear;
@@ -44,22 +49,53 @@ sampler_state def_sampler {
     AddressV = Clamp;
 };
 
-struct VertInOut {
+struct VertData {
     float4 pos : POSITION;
     float2 uv  : TEXCOORD0;
 };
 
-VertInOut VSDefault(VertInOut vert_in)
+struct FragData {
+    float4 pos        : POSITION;
+    float2 uv         : TEXCOORD0;
+    float2 canvas_pos : TEXCOORD1;
+};
+
+FragData VSDefault(VertData vert_in)
 {
-    VertInOut vert_out;
+    FragData vert_out;
     vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
     vert_out.uv  = vert_in.uv;
+    float2 p = vert_in.pos.xy + xform_pos.xy;
+    p *= xform_rs.zw;
+    float2 r = float2(
+        p.x * xform_rs.x - p.y * xform_rs.y,
+        p.x * xform_rs.y + p.y * xform_rs.x
+    );
+    vert_out.canvas_pos = r + xform_pos.zw;
     return vert_out;
 }
 
-float4 PSDraw(VertInOut vert_in) : TARGET
+float4 PSDraw(FragData vert_in) : TARGET
 {
+    if (vert_in.canvas_pos.x < clip_rect.x || vert_in.canvas_pos.y < clip_rect.y ||
+        vert_in.canvas_pos.x > clip_rect.z || vert_in.canvas_pos.y > clip_rect.w) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
     return image.Sample(def_sampler, vert_in.uv) * color;
+}
+
+float4 PSDrawMasked(FragData vert_in) : TARGET
+{
+    if (vert_in.canvas_pos.x < clip_rect.x || vert_in.canvas_pos.y < clip_rect.y ||
+        vert_in.canvas_pos.x > clip_rect.z || vert_in.canvas_pos.y > clip_rect.w) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    float2 mask_uv = (vert_in.canvas_pos - mask_rect.xy) * mask_rect.zw;
+    float mask_a = 0.0;
+    if (mask_uv.x >= 0.0 && mask_uv.y >= 0.0 && mask_uv.x <= 1.0 && mask_uv.y <= 1.0) {
+        mask_a = mask_image.Sample(def_sampler, mask_uv).a;
+    }
+    return image.Sample(def_sampler, vert_in.uv) * color * mask_a;
 }
 
 technique Draw
@@ -68,6 +104,15 @@ technique Draw
     {
         vertex_shader = VSDefault(vert_in);
         pixel_shader  = PSDraw(vert_in);
+    }
+}
+
+technique DrawMasked
+{
+    pass
+    {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader  = PSDrawMasked(vert_in);
     }
 }
 "#;
@@ -834,31 +879,78 @@ fn draw_sprites(effect: *mut obs_sys::gs_effect_t, textures: &[GpuSprite], sprit
     }
     unsafe {
         let image = gs_effect_get_param_by_name(effect, c"image".as_ptr());
+        let mask_image = gs_effect_get_param_by_name(effect, c"mask_image".as_ptr());
         let color = gs_effect_get_param_by_name(effect, c"color".as_ptr());
-        if image.is_null() || color.is_null() {
+        let xform_pos = gs_effect_get_param_by_name(effect, c"xform_pos".as_ptr());
+        let xform_rs = gs_effect_get_param_by_name(effect, c"xform_rs".as_ptr());
+        let mask_rect = gs_effect_get_param_by_name(effect, c"mask_rect".as_ptr());
+        let clip_rect = gs_effect_get_param_by_name(effect, c"clip_rect".as_ptr());
+        if image.is_null()
+            || color.is_null()
+            || xform_pos.is_null()
+            || xform_rs.is_null()
+            || clip_rect.is_null()
+        {
             return;
         }
-        while gs_effect_loop(effect, c"Draw".as_ptr()) {
-            for sprite in sprites {
-                let Some(texture) = textures
-                    .iter()
-                    .find(|texture| texture.id == sprite.raster_id)
-                else {
-                    continue;
-                };
-                if sprite.src_w == 0 || sprite.src_h == 0 {
-                    continue;
-                }
-                let opacity = sprite.opacity.clamp(0.0, 1.0);
-                let tint = color_vec(opacity);
-                gs_effect_set_vec4(color, &tint);
-                gs_effect_set_texture(image, texture.texture.as_ptr());
-                apply_blend(sprite.blend);
-                gs_matrix_push();
-                gs_matrix_translate3f(sprite.center_x, sprite.center_y, 0.0);
-                gs_matrix_rotaa4f(0.0, 0.0, 1.0, sprite.rotation_deg.to_radians());
-                gs_matrix_scale3f(sprite.scale_x, sprite.scale_y, 1.0);
-                gs_matrix_translate3f(sprite.x - sprite.center_x, sprite.y - sprite.center_y, 0.0);
+        for sprite in sprites {
+            let Some(texture) = textures
+                .iter()
+                .find(|texture| texture.id == sprite.raster_id)
+            else {
+                continue;
+            };
+            if sprite.src_w == 0 || sprite.src_h == 0 {
+                continue;
+            }
+            let mask_tex = sprite
+                .mask_raster_id
+                .as_deref()
+                .and_then(|id| textures.iter().find(|t| t.id == id));
+            let masked = mask_tex.is_some() && !mask_image.is_null() && !mask_rect.is_null();
+            let tech = if masked {
+                c"DrawMasked".as_ptr()
+            } else {
+                c"Draw".as_ptr()
+            };
+            let opacity = sprite.opacity.clamp(0.0, 1.0);
+            let tint = vec4_of([opacity, opacity, opacity, opacity]);
+            let rad = sprite.rotation_deg.to_radians();
+            let pos_vec = vec4_of([
+                sprite.x - sprite.center_x,
+                sprite.y - sprite.center_y,
+                sprite.center_x,
+                sprite.center_y,
+            ]);
+            let rs_vec = vec4_of([rad.cos(), rad.sin(), sprite.scale_x, sprite.scale_y]);
+            let clip_vec = match sprite.clip_rect {
+                Some(clip) => vec4_of([clip.x, clip.y, clip.x + clip.w, clip.y + clip.h]),
+                None => vec4_of([-1.0e9, -1.0e9, 1.0e9, 1.0e9]),
+            };
+            gs_effect_set_vec4(color, &tint);
+            gs_effect_set_vec4(xform_pos, &pos_vec);
+            gs_effect_set_vec4(xform_rs, &rs_vec);
+            gs_effect_set_vec4(clip_rect, &clip_vec);
+            gs_effect_set_texture(image, texture.texture.as_ptr());
+            if let Some(mask) = mask_tex
+                && masked
+            {
+                let mrect = vec4_of([
+                    sprite.mask_x,
+                    sprite.mask_y,
+                    1.0 / sprite.mask_w.max(1.0),
+                    1.0 / sprite.mask_h.max(1.0),
+                ]);
+                gs_effect_set_vec4(mask_rect, &mrect);
+                gs_effect_set_texture(mask_image, mask.texture.as_ptr());
+            }
+            apply_blend(sprite.blend);
+            gs_matrix_push();
+            gs_matrix_translate3f(sprite.center_x, sprite.center_y, 0.0);
+            gs_matrix_rotaa4f(0.0, 0.0, 1.0, rad);
+            gs_matrix_scale3f(sprite.scale_x, sprite.scale_y, 1.0);
+            gs_matrix_translate3f(sprite.x - sprite.center_x, sprite.y - sprite.center_y, 0.0);
+            while gs_effect_loop(effect, tech) {
                 gs_draw_sprite_subregion(
                     texture.texture.as_ptr(),
                     0,
@@ -867,8 +959,8 @@ fn draw_sprites(effect: *mut obs_sys::gs_effect_t, textures: &[GpuSprite], sprit
                     sprite.src_w,
                     sprite.src_h,
                 );
-                gs_matrix_pop();
             }
+            gs_matrix_pop();
         }
         gs_reset_blend_state();
     }
@@ -886,10 +978,10 @@ fn apply_blend(blend: Blend) {
     unsafe { gs_blend_function(src, dest) }
 }
 
-fn color_vec(opacity: f32) -> obs_sys::vec4 {
+fn vec4_of(values: [f32; 4]) -> obs_sys::vec4 {
     unsafe {
         let mut value: obs_sys::vec4 = std::mem::zeroed();
-        value.__bindgen_anon_1.ptr = [opacity, opacity, opacity, opacity];
+        value.__bindgen_anon_1.ptr = values;
         value
     }
 }

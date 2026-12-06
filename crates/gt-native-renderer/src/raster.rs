@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use gt_core::model::{FillKind, ObjectKind};
 use tiny_skia::{
     FillRule, GradientStop, LinearGradient, Mask, Paint, PathBuilder, Pixmap, PixmapPaint, Point,
@@ -20,7 +18,6 @@ pub fn rasterize(scene: &Scene, fonts: &mut FontCatalog) -> (Vec<Raster>, Vec<gt
         let mut built = raster_node(node, fonts, &mut warnings);
         rasters.append(&mut built);
     }
-    apply_masks(scene, &mut rasters);
     (rasters, warnings)
 }
 
@@ -85,7 +82,7 @@ fn content_frames(
             let fell_back = draw_text(
                 fonts,
                 &mut pixmap,
-                &node.text,
+                &node.rendered_text,
                 &font,
                 &node.style,
                 draw_color,
@@ -213,7 +210,8 @@ fn measure_ticker_width(
     font: &crate::model::FontChoice,
     fonts: &mut FontCatalog,
 ) -> f32 {
-    crate::font::measure_text(fonts, &node.text, font, &node.style, 100_000.0).width + node.rect.w
+    crate::font::measure_text(fonts, &node.rendered_text, font, &node.style, 100_000.0).width
+        + node.rect.w
 }
 
 fn duplicate_strip(pixmap: Pixmap) -> Pixmap {
@@ -726,64 +724,6 @@ fn add_reflection(pixmap: Pixmap) -> Pixmap {
         None,
     );
     out
-}
-
-fn apply_masks(scene: &Scene, rasters: &mut [Raster]) {
-    let by_name: HashMap<&str, &Node> = scene
-        .nodes
-        .iter()
-        .map(|node| (node.name.as_str(), node))
-        .collect();
-    let by_id: HashMap<String, Raster> = rasters
-        .iter()
-        .cloned()
-        .map(|raster| (raster.id.clone(), raster))
-        .collect();
-    for raster in rasters.iter_mut() {
-        let Some(node) = scene
-            .nodes
-            .iter()
-            .find(|node| node.key == raster.id || raster.id.starts_with(&format!("{}#", node.key)))
-        else {
-            continue;
-        };
-        let Some(mask_name) = node.effects.mask.as_deref() else {
-            continue;
-        };
-        let Some(mask_node) = by_name.get(mask_name) else {
-            continue;
-        };
-        let Some(mask) = by_id.get(&mask_node.key) else {
-            continue;
-        };
-        multiply_mask(raster, node, mask, mask_node);
-    }
-}
-
-fn multiply_mask(target: &mut Raster, node: &Node, mask: &Raster, mask_node: &Node) {
-    let data = &mut target.rgba;
-    for y in 0..target.height {
-        for x in 0..target.width {
-            let scene_x = node.rect.x + x as f32 - target.content_x as f32;
-            let scene_y = node.rect.y + y as f32 - target.content_y as f32;
-            let mask_x = (scene_x - mask_node.rect.x + mask.content_x as f32).round() as i32;
-            let mask_y = (scene_y - mask_node.rect.y + mask.content_y as f32).round() as i32;
-            let coverage = if mask_x >= 0
-                && mask_y >= 0
-                && (mask_x as u32) < mask.width
-                && (mask_y as u32) < mask.height
-            {
-                mask.rgba[((mask_y as u32 * mask.width + mask_x as u32) * 4 + 3) as usize]
-            } else {
-                0
-            } as u16;
-            let index = ((y * target.width + x) * 4) as usize;
-            for channel in 0..4 {
-                data[index + channel] = (data[index + channel] as u16 * coverage / 255) as u8;
-            }
-        }
-    }
-    target.revision = revision(&target.rgba, target.width, target.height);
 }
 
 fn pixmap_to_raster(

@@ -19,6 +19,19 @@ impl Rect {
             h: (h as f32).max(0.0),
         }
     }
+
+    pub fn intersect(self, other: Rect) -> Rect {
+        let x1 = self.x.max(other.x);
+        let y1 = self.y.max(other.y);
+        let x2 = (self.x + self.w).min(other.x + other.w);
+        let y2 = (self.y + self.h).min(other.y + other.h);
+        Rect {
+            x: x1,
+            y: y1,
+            w: (x2 - x1).max(0.0),
+            h: (y2 - y1).max(0.0),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -315,12 +328,16 @@ pub struct Node {
     pub rotation: f32,
     pub opacity: f32,
     pub visible: bool,
+    pub is_mask_source: bool,
+    pub clip_rect: Option<Rect>,
     pub paint: Paint,
     pub effects: ObjectEffects,
     pub style: TextStyle,
     pub font: FontChoice,
     pub effective_font_size: Option<f32>,
     pub text: String,
+    pub rendered_text: String,
+    pub countdown: Option<crate::format::CountdownTimer>,
     pub bounding_of: Option<String>,
     pub padding: (f32, f32, f32, f32),
     pub auto_size: AutoSize,
@@ -404,4 +421,10 @@ pub struct DrawSprite {
     pub center_x: f32,
     pub center_y: f32,
     pub blend: Blend,
+    pub mask_raster_id: Option<String>,
+    pub mask_x: f32,
+    pub mask_y: f32,
+    pub mask_w: f32,
+    pub mask_h: f32,
+    pub clip_rect: Option<Rect>,
 }

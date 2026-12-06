@@ -19,6 +19,7 @@ pub fn scene_from_package(package: &Package, mut document: GtDocument) -> Result
         warning.code != "unsupported.storyboard.datachange"
             && warning.code != "unsupported.auto_size"
     });
+    let now = crate::format::local_now();
     let mut nodes = Vec::new();
     for (index, layer) in document.layers.iter().enumerate() {
         walk_layer(
@@ -28,9 +29,21 @@ pub fn scene_from_package(package: &Package, mut document: GtDocument) -> Result
             0.0,
             &format!("l{index}"),
             &[],
+            None,
+            None,
+            now,
             &mut nodes,
             &mut warnings,
         );
+    }
+    let mask_targets: std::collections::HashSet<String> = nodes
+        .iter()
+        .filter_map(|node| node.effects.mask.clone())
+        .collect();
+    for node in &mut nodes {
+        if mask_targets.contains(&node.name) {
+            node.is_mask_source = true;
+        }
     }
     let storyboards = document
         .storyboards
@@ -89,17 +102,6 @@ pub fn scene_from_package(package: &Package, mut document: GtDocument) -> Result
             }
         })
         .collect::<Vec<_>>();
-    for node in &nodes {
-        if node.effects.mask.is_some() {
-            warnings.push(
-                gt_core::Warning::new(
-                    "approximate.mask.static",
-                    "mask alpha is baked from the mask object's resting bounds",
-                )
-                .with_object(&node.name),
-            );
-        }
-    }
     for node in &mut nodes {
         let sequence = storyboards
             .iter()
@@ -170,6 +172,9 @@ fn walk_layer(
     origin_y: f32,
     path: &str,
     ancestors: &[String],
+    inherited_clip: Option<Rect>,
+    inherited_mask: Option<&str>,
+    now: crate::format::DateTime,
     out: &mut Vec<Node>,
     warnings: &mut Vec<gt_core::Warning>,
 ) {
@@ -177,6 +182,24 @@ fn walk_layer(
     let origin_y = origin_y + layer.location.y as f32;
     let mut names = ancestors.to_vec();
     names.push(layer.name.clone());
+    let layer_bounds = Rect {
+        x: origin_x,
+        y: origin_y,
+        w: layer.dimensions.x as f32,
+        h: layer.dimensions.y as f32,
+    };
+    let layer_clip = combine_clip(
+        inherited_clip,
+        extract_clip_rect(
+            &layer.extra_attrs,
+            &layer.unknown_children,
+            origin_x,
+            origin_y,
+            layer_bounds,
+        ),
+    );
+    let layer_mask = extract_mask_name(&layer.unknown_children);
+    let active_mask = layer_mask.as_deref().or(inherited_mask);
     for (index, child) in layer.objects.iter().enumerate() {
         match child {
             LayerChild::Layer(nested) => {
@@ -187,6 +210,9 @@ fn walk_layer(
                     origin_y,
                     &format!("{path}_{index}"),
                     &names,
+                    layer_clip,
+                    active_mask,
+                    now,
                     out,
                     warnings,
                 );
@@ -205,6 +231,7 @@ fn walk_layer(
                     h: (object.dimensions.y as f32).max(1.0),
                 };
                 let text = object.text.clone().unwrap_or_default();
+                let rendered_text = crate::format::evaluate_text(&text, now, None);
                 let mut style = object.style.clone();
                 if object
                     .extra_attrs
@@ -213,6 +240,22 @@ fn walk_layer(
                 {
                     style.auto_upper_case = true;
                 }
+                let mut effects = object.effects.clone();
+                if effects.mask.is_none()
+                    && let Some(mask) = active_mask
+                {
+                    effects.mask = Some(mask.to_string());
+                }
+                let clip_rect = combine_clip(
+                    layer_clip,
+                    extract_clip_rect(
+                        &object.extra_attrs,
+                        &object.unknown_children,
+                        rect.x,
+                        rect.y,
+                        rect,
+                    ),
+                );
                 let paint = match object.kind {
                     ObjectKind::TextBlock | ObjectKind::Text3D | ObjectKind::Ticker => {
                         Paint::Text {
@@ -275,12 +318,16 @@ fn walk_layer(
                     rotation: object.rotate.unwrap_or(0.0) as f32,
                     opacity: normalize_opacity(object.opacity),
                     visible: object.visible,
+                    is_mask_source: false,
+                    clip_rect,
                     paint,
-                    effects: object.effects.clone(),
+                    effects,
                     style,
                     font,
                     effective_font_size: None,
                     text,
+                    rendered_text,
+                    countdown: None,
                     bounding_of,
                     padding,
                     auto_size: AutoSize::parse(object.style.auto_size.as_deref()),
@@ -297,6 +344,106 @@ fn walk_layer(
             }
         }
     }
+}
+
+fn combine_clip(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.intersect(y)),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
+fn extract_mask_name(children: &[gt_core::model::UnknownNode]) -> Option<String> {
+    for node in children {
+        if node.tag.eq_ignore_ascii_case("Mask") || node.tag.ends_with(".Mask") {
+            if let Some(name) = node.attributes.get("Object") {
+                return Some(name.clone());
+            }
+            if let Some(found) = extract_mask_name(&node.children) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn extract_clip_rect(
+    extra_attrs: &std::collections::BTreeMap<String, String>,
+    children: &[gt_core::model::UnknownNode],
+    origin_x: f32,
+    origin_y: f32,
+    self_bounds: Rect,
+) -> Option<Rect> {
+    let mut clip: Option<Rect> = None;
+    let clip_to_bounds = extra_attrs
+        .get("ClipToBounds")
+        .or_else(|| extra_attrs.get("Clip"))
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes"
+            )
+        });
+    if clip_to_bounds && self_bounds.w > 0.0 && self_bounds.h > 0.0 {
+        clip = combine_clip(clip, Some(self_bounds));
+    }
+    for node in children {
+        if node.tag.eq_ignore_ascii_case("Clip") || node.tag.ends_with(".Clip") {
+            if let Some(rect) = parse_clip_node(node, origin_x, origin_y) {
+                clip = combine_clip(clip, Some(rect));
+            }
+            for child in &node.children {
+                if let Some(rect) = parse_clip_node(child, origin_x, origin_y) {
+                    clip = combine_clip(clip, Some(rect));
+                }
+            }
+        }
+    }
+    clip
+}
+
+fn parse_clip_node(
+    node: &gt_core::model::UnknownNode,
+    origin_x: f32,
+    origin_y: f32,
+) -> Option<Rect> {
+    if let Some(raw) = node
+        .attributes
+        .get("Rect")
+        .or_else(|| node.attributes.get("Bounds"))
+    {
+        let parts: Vec<f32> = raw
+            .split(',')
+            .filter_map(|p| p.trim().parse::<f32>().ok())
+            .collect();
+        if parts.len() >= 4 {
+            return Some(Rect {
+                x: origin_x + parts[0],
+                y: origin_y + parts[1],
+                w: parts[2].max(0.0),
+                h: parts[3].max(0.0),
+            });
+        }
+    }
+    if let Some(dims) = node.attributes.get("Dimensions") {
+        let d = gt_core::model::Vec3::parse(dims);
+        let loc = node
+            .attributes
+            .get("Location")
+            .map(|value| gt_core::model::Vec3::parse(value))
+            .unwrap_or_else(gt_core::model::Vec3::zero);
+        if d.x > 0.0 && d.y > 0.0 {
+            return Some(Rect {
+                x: origin_x + loc.x as f32,
+                y: origin_y + loc.y as f32,
+                w: d.x as f32,
+                h: d.y as f32,
+            });
+        }
+    }
+    None
 }
 
 fn decode_frames(

@@ -21,7 +21,13 @@ pub fn layout(scene: &mut Scene, fonts: Option<&mut FontCatalog>) {
             } else {
                 node.authored.w
             };
-            let measured = measure_text(fonts, &node.text, &node.font, &node.style, max_width);
+            let measured = measure_text(
+                fonts,
+                &node.rendered_text,
+                &node.font,
+                &node.style,
+                max_width,
+            );
             match node.auto_size {
                 AutoSize::Grow => {
                     node.rect.w = measured.width.ceil().max(node.authored.w).max(1.0);
@@ -35,7 +41,13 @@ pub fn layout(scene: &mut Scene, fonts: Option<&mut FontCatalog>) {
                         for _ in 0..12 {
                             let mid = (lo + hi) * 0.5;
                             probe.size = mid;
-                            let m = measure_text(fonts, &node.text, &probe, &node.style, max_width);
+                            let m = measure_text(
+                                fonts,
+                                &node.rendered_text,
+                                &probe,
+                                &node.style,
+                                max_width,
+                            );
                             if m.width <= node.authored.w && m.height <= node.authored.h {
                                 lo = mid;
                             } else {
