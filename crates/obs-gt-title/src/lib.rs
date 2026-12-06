@@ -41,6 +41,7 @@ uniform float4x4 ViewProj;
 uniform texture2d image;
 uniform texture2d mask_image;
 uniform float4 color;
+uniform float4 sprite_size;
 uniform float4 xform_pos;
 uniform float4 xform_rs;
 uniform float4 mask_rect;
@@ -68,7 +69,7 @@ FragData VSDefault(VertData vert_in)
     FragData vert_out;
     vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
     vert_out.uv  = vert_in.uv;
-    float2 p = vert_in.pos.xy + xform_pos.xy;
+    float2 p = vert_in.pos.xy * sprite_size.xy + xform_pos.xy;
     p *= xform_rs.zw;
     float2 r = float2(
         p.x * xform_rs.x - p.y * xform_rs.y,
@@ -1031,12 +1032,14 @@ fn draw_sprites(effect: *mut obs_sys::gs_effect_t, textures: &[GpuSprite], sprit
         let image = gs_effect_get_param_by_name(effect, c"image".as_ptr());
         let mask_image = gs_effect_get_param_by_name(effect, c"mask_image".as_ptr());
         let color = gs_effect_get_param_by_name(effect, c"color".as_ptr());
+        let sprite_size = gs_effect_get_param_by_name(effect, c"sprite_size".as_ptr());
         let xform_pos = gs_effect_get_param_by_name(effect, c"xform_pos".as_ptr());
         let xform_rs = gs_effect_get_param_by_name(effect, c"xform_rs".as_ptr());
         let mask_rect = gs_effect_get_param_by_name(effect, c"mask_rect".as_ptr());
         let clip_rect = gs_effect_get_param_by_name(effect, c"clip_rect".as_ptr());
         if image.is_null()
             || color.is_null()
+            || sprite_size.is_null()
             || xform_pos.is_null()
             || xform_rs.is_null()
             || clip_rect.is_null()
@@ -1065,6 +1068,7 @@ fn draw_sprites(effect: *mut obs_sys::gs_effect_t, textures: &[GpuSprite], sprit
             };
             let opacity = sprite.opacity.clamp(0.0, 1.0);
             let tint = vec4_of([opacity, opacity, opacity, opacity]);
+            let size_vec = vec4_of([sprite.src_w as f32, sprite.src_h as f32, 0.0, 0.0]);
             let rad = sprite.rotation_deg.to_radians();
             let pos_vec = vec4_of([
                 sprite.x - sprite.center_x,
@@ -1078,6 +1082,7 @@ fn draw_sprites(effect: *mut obs_sys::gs_effect_t, textures: &[GpuSprite], sprit
                 None => vec4_of([-1.0e9, -1.0e9, 1.0e9, 1.0e9]),
             };
             gs_effect_set_vec4(color, &tint);
+            gs_effect_set_vec4(sprite_size, &size_vec);
             gs_effect_set_vec4(xform_pos, &pos_vec);
             gs_effect_set_vec4(xform_rs, &rs_vec);
             gs_effect_set_vec4(clip_rect, &clip_vec);
