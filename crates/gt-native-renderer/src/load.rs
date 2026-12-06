@@ -19,6 +19,10 @@ pub fn scene_from_package(package: &Package, mut document: GtDocument) -> Result
         warning.code != "unsupported.storyboard.datachange"
             && warning.code != "unsupported.auto_size"
     });
+    let canvas_size = (
+        document.width.max(1.0) as f32,
+        document.height.max(1.0) as f32,
+    );
     let now = crate::format::local_now();
     let mut nodes = Vec::new();
     for (index, layer) in document.layers.iter().enumerate() {
@@ -27,6 +31,7 @@ pub fn scene_from_package(package: &Package, mut document: GtDocument) -> Result
             layer,
             0.0,
             0.0,
+            canvas_size,
             &format!("l{index}"),
             &[],
             None,
@@ -161,6 +166,7 @@ fn walk_layer(
     layer: &Layer,
     origin_x: f32,
     origin_y: f32,
+    canvas_size: (f32, f32),
     path: &str,
     ancestors: &[String],
     inherited_clip: Option<Rect>,
@@ -176,8 +182,16 @@ fn walk_layer(
     let layer_bounds = Rect {
         x: origin_x,
         y: origin_y,
-        w: layer.dimensions.x as f32,
-        h: layer.dimensions.y as f32,
+        w: if layer.dimensions.x > 0.0 {
+            layer.dimensions.x as f32
+        } else {
+            canvas_size.0
+        },
+        h: if layer.dimensions.y > 0.0 {
+            layer.dimensions.y as f32
+        } else {
+            canvas_size.1
+        },
     };
     let layer_clip = combine_clip(
         inherited_clip,
@@ -199,6 +213,7 @@ fn walk_layer(
                     nested,
                     origin_x,
                     origin_y,
+                    canvas_size,
                     &format!("{path}_{index}"),
                     &names,
                     layer_clip,
@@ -306,6 +321,7 @@ fn walk_layer(
                     names: node_names,
                     authored: rect,
                     rect,
+                    layer_rect: layer_bounds,
                     rotation: object.rotate.unwrap_or(0.0) as f32,
                     opacity: normalize_opacity(object.opacity),
                     visible: object.visible,

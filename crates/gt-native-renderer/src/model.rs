@@ -327,6 +327,7 @@ pub struct Node {
     pub names: Vec<String>,
     pub authored: Rect,
     pub rect: Rect,
+    pub layer_rect: Rect,
     pub rotation: f32,
     pub opacity: f32,
     pub visible: bool,

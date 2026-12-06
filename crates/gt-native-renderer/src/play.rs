@@ -547,19 +547,24 @@ fn apply_progress(
         }
         AnimKind::Fly => {
             let remaining = 1.0 - progress;
-            let (canvas_w, canvas_h) = canvas;
+            let _ = canvas;
+            let layer = node.layer_rect;
             match animation.direction {
                 Direction::Right => {
-                    transform.tx += (canvas_w - node.rect.x).max(node.rect.w) * remaining;
+                    let dist = ((layer.x + layer.w) - node.rect.x).max(node.rect.w);
+                    transform.tx += dist * remaining;
                 }
                 Direction::Top => {
-                    transform.ty -= (node.rect.y + node.rect.h).max(node.rect.h) * remaining;
+                    let dist = ((node.rect.y - layer.y) + node.rect.h).max(node.rect.h);
+                    transform.ty -= dist * remaining;
                 }
                 Direction::Bottom => {
-                    transform.ty += (canvas_h - node.rect.y).max(node.rect.h) * remaining;
+                    let dist = ((layer.y + layer.h) - node.rect.y).max(node.rect.h);
+                    transform.ty += dist * remaining;
                 }
                 Direction::Center | Direction::Left => {
-                    transform.tx -= (node.rect.x + node.rect.w).max(node.rect.w) * remaining;
+                    let dist = ((node.rect.x - layer.x) + node.rect.w).max(node.rect.w);
+                    transform.tx -= dist * remaining;
                 }
             }
         }
