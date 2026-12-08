@@ -43,7 +43,7 @@ jobs:
           version: '6.6.3'
           host: 'windows'
           target: 'desktop'
-          arch: 'win64_msvc2022_64'
+          arch: 'win64_msvc2019_64'
       - run: choco install obs-studio --version=32.2.2 -y && choco install llvm innosetup -y
       - run: cargo test -p gt-native-renderer
       - run: cargo clippy -p obs-gt-title --no-deps -- -D warnings
