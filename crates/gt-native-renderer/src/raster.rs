@@ -124,18 +124,18 @@ fn content_frames(
             radius,
             picture,
         } => {
-            let (shape_pixmap, stroke_pad) = draw_shape(
-                width,
-                height,
-                *kind,
-                fill,
-                stroke,
-                *radius,
-                picture.as_ref(),
+            let (pixmap, origin_x, origin_y) = finish_pixmap(
+                node,
+                draw_shape(
+                    width,
+                    height,
+                    *kind,
+                    fill,
+                    stroke,
+                    *radius,
+                    picture.as_ref(),
+                ),
             );
-            let (pixmap, shadow_x, shadow_y) = finish_pixmap(node, shape_pixmap);
-            let origin_x = shadow_x + stroke_pad;
-            let origin_y = shadow_y + stroke_pad;
             let content_w = pixmap.width().saturating_sub(origin_x * 2).max(1);
             let content_h = pixmap.height().saturating_sub(origin_y * 2).max(1);
             vec![(pixmap, origin_x, origin_y, content_w, content_h)]
@@ -269,25 +269,34 @@ fn draw_shape(
     stroke: &gt_core::model::Stroke,
     radius: f32,
     picture: Option<&ImageFrame>,
-) -> (Pixmap, u32) {
+) -> Pixmap {
     let width = width.max(1);
     let height = height.max(1);
-    let stroke_pad = if let Some(thickness) = stroke.thickness
+    let mut pixmap =
+        Pixmap::new(width, height).unwrap_or_else(|| Pixmap::new(1, 1).expect("1x1 pixmap"));
+    let stroke_width = if let Some(thickness) = stroke.thickness
         && thickness > 0.0
         && matches!(stroke.fill.kind, FillKind::Solid { .. })
     {
-        (thickness as f32 * 0.5).ceil() as u32
+        thickness as f32
     } else {
-        0
+        0.0
     };
-    let mut pixmap = Pixmap::new(width + stroke_pad * 2, height + stroke_pad * 2)
-        .unwrap_or_else(|| Pixmap::new(1, 1).expect("1x1 pixmap"));
-    let path = shape_path(kind, width as f32, height as f32, radius);
+    // GT Designer (WPF) draws shape strokes inside the declared Dimensions,
+    // so the outer bounds remain exactly [0, width] x [0, height] and
+    // LineJoin::Round produces rounded outer corners of radius stroke_width / 2.
+    let inset = (stroke_width * 0.5)
+        .min((width as f32 - 1.0).max(0.0) * 0.5)
+        .min((height as f32 - 1.0).max(0.0) * 0.5);
+    let inner_w = (width as f32 - inset * 2.0).max(1.0);
+    let inner_h = (height as f32 - inset * 2.0).max(1.0);
+    let inner_radius = (radius - inset).max(0.0);
+    let path = shape_path(kind, inner_w, inner_h, inner_radius);
     let Some(path) = path else {
-        return (pixmap, stroke_pad);
+        return pixmap;
     };
-    let xform = if stroke_pad > 0 {
-        Transform::from_translate(stroke_pad as f32, stroke_pad as f32)
+    let xform = if inset > 0.0 {
+        Transform::from_translate(inset, inset)
     } else {
         Transform::identity()
     };
@@ -301,13 +310,13 @@ fn draw_shape(
             pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
         }
         FillKind::LinearGradient { angle, wrap, stops } => {
-            if let Some(shader) = linear_shader(width as f32, height as f32, *angle, wrap, stops) {
+            if let Some(shader) = linear_shader(inner_w, inner_h, *angle, wrap, stops) {
                 paint.shader = shader;
                 pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
             }
         }
         FillKind::RadialGradient { wrap, stops } => {
-            if let Some(shader) = radial_shader(width as f32, height as f32, wrap, stops) {
+            if let Some(shader) = radial_shader(inner_w, inner_h, wrap, stops) {
                 paint.shader = shader;
                 pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
             }
@@ -315,12 +324,12 @@ fn draw_shape(
         FillKind::Picture { size_mode, .. } => {
             if let Some(frame) = picture {
                 let image = fit_image(width, height, frame, SizeMode::parse(size_mode.as_deref()));
-                if let Some(mask) = Mask::new(pixmap.width(), pixmap.height()) {
+                if let Some(mask) = Mask::new(width, height) {
                     let mut mask = mask;
                     mask.fill_path(&path, FillRule::Winding, true, xform);
                     pixmap.draw_pixmap(
-                        stroke_pad as i32,
-                        stroke_pad as i32,
+                        0,
+                        0,
                         image.as_ref(),
                         &PixmapPaint::default(),
                         Transform::identity(),
@@ -331,8 +340,7 @@ fn draw_shape(
         }
         FillKind::Transparent | FillKind::Unsupported { .. } => {}
     }
-    if let Some(thickness) = stroke.thickness
-        && thickness > 0.0
+    if stroke_width > 0.0
         && let FillKind::Solid { color } = &stroke.fill.kind
     {
         let mut stroke_paint = Paint {
@@ -341,13 +349,13 @@ fn draw_shape(
         };
         stroke_paint.set_color_rgba8(color.r, color.g, color.b, color.a);
         let stroke = Stroke {
-            width: thickness as f32,
+            width: stroke_width,
             line_join: tiny_skia::LineJoin::Round,
             ..Stroke::default()
         };
         pixmap.stroke_path(&path, &stroke_paint, &stroke, xform, None);
     }
-    (pixmap, stroke_pad)
+    pixmap
 }
 
 fn shape_path(kind: ObjectKind, width: f32, height: f32, radius: f32) -> Option<tiny_skia::Path> {
