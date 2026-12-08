@@ -610,15 +610,6 @@ impl VideoRenderSource for GtTitleSource {
     }
 }
 
-impl ShowSource for GtTitleSource {
-    fn show(&mut self) {
-        let mut state = lock(&self.state);
-        if let Some(session) = state.session.as_mut() {
-            session.play_in();
-        }
-    }
-}
-
 impl MediaPlayPauseSource for GtTitleSource {
     fn play_pause(&mut self, pause: bool) {
         let mut state = lock(&self.state);
@@ -719,7 +710,6 @@ impl Module for GtTitleModule {
             .enable_update()
             .enable_video_tick()
             .enable_video_render()
-            .enable_show()
             .enable_media_play_pause()
             .enable_media_restart()
             .enable_media_stop()
