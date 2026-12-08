@@ -5,6 +5,9 @@ if (-not (Test-Path $dll)) {
     throw "Release build not found. Run: cargo build -p obs-gt-title --release"
 }
 $dest = Join-Path $root "dist\obs-gt-title-windows"
+$pluginDir = Join-Path $dest "obs-plugins\64bit"
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
+New-Item -ItemType Directory -Force -Path $pluginDir | Out-Null
 Copy-Item $dll (Join-Path $dest "obs_gt_title.dll") -Force
+Copy-Item $dll (Join-Path $pluginDir "obs_gt_title.dll") -Force
 Write-Host "Packaged $dest"

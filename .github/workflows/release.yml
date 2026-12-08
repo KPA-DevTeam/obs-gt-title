@@ -37,7 +37,14 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: choco install obs-studio llvm innosetup -y
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.6.3'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2022_64'
+      - run: choco install obs-studio --version=32.2.2 -y && choco install llvm innosetup -y
       - run: cargo test -p gt-native-renderer
       - run: cargo clippy -p obs-gt-title --no-deps -- -D warnings
       - run: cargo build -p obs-gt-title --release
@@ -64,7 +71,7 @@ jobs:
       - run: |
           sudo add-apt-repository ppa:obsproject/obs-studio
           sudo apt-get update
-          sudo apt-get install -y obs-studio libxcb-randr0-dev libxcb-ewmh-dev libclang-dev
+          sudo apt-get install -y obs-studio libxcb-randr0-dev libxcb-ewmh-dev libclang-dev qt6-base-dev pkg-config
       - run: cargo test -p gt-native-renderer
       - run: cargo build -p obs-gt-title --release
       - run: sh scripts/package.sh
@@ -87,7 +94,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.98.0
       - uses: Swatinem/rust-cache@v2
-      - run: brew install --cask obs
+      - run: brew install --cask obs && brew install qt@6
       - run: cargo test -p gt-native-renderer
       - run: cargo build -p obs-gt-title --release
       - run: sh scripts/package.sh

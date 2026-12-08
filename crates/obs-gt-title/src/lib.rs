@@ -17,7 +17,6 @@ use gt_native_renderer::{
 use obs_wrapper::graphics::{GraphicsColorFormat, GraphicsTexture};
 use obs_wrapper::log::Logger;
 use obs_wrapper::media::state::MediaState;
-use obs_wrapper::obs_register_module;
 use obs_wrapper::obs_string;
 use obs_wrapper::obs_sys::{
     self, OBS_FONT_BOLD, OBS_FONT_ITALIC, OBS_FONT_STRIKEOUT, OBS_FONT_UNDERLINE,
@@ -724,7 +723,97 @@ impl Module for GtTitleModule {
     }
 }
 
-obs_register_module!(GtTitleModule);
+/// Minimum OBS Studio API version required by this plugin (OBS 30.0.0).
+///
+/// All `libobs` and `obs-frontend-api` APIs used by this plugin (including
+/// `obs_frontend_add_dock_by_id`, `obs_hotkey_register_source`, and the
+/// `obs_source_info` struct layout) are stable from OBS 30.0.0 through OBS 33.x.
+/// Reporting 30.0.0 lets OBS 30, 31, 32, and 33 load the plugin instead of
+/// rejecting it when `obs-sys`'s `LIBOBS_API_VER` (32.2.1) is newer than the
+/// running OBS Studio version.
+const MIN_OBS_API_VER: u32 = 30 << 24;
+
+static mut OBS_MODULE: Option<GtTitleModule> = None;
+static mut LOAD_CONTEXT: Option<LoadContext> = None;
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_module_set_pointer(raw: *mut obs_sys::obs_module_t) {
+    let module = ModuleRef::from_raw(raw).ok().map(GtTitleModule::new);
+    unsafe {
+        OBS_MODULE = module;
+    }
+}
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_current_module() -> *mut obs_sys::obs_module_t {
+    unsafe {
+        let slot = &raw const OBS_MODULE;
+        if let Some(module) = (*slot).as_ref() {
+            module.get_ctx().get_raw()
+        } else {
+            panic!("Could not get current module!");
+        }
+    }
+}
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_module_ver() -> u32 {
+    MIN_OBS_API_VER
+}
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_module_load() -> bool {
+    unsafe {
+        let slot = &raw mut OBS_MODULE;
+        let module = (*slot).as_mut().expect("Could not get current module!");
+        let mut context = LoadContext::new();
+        let ret = module.load(&mut context);
+        LOAD_CONTEXT = Some(context);
+        ret
+    }
+}
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_module_unload() {
+    unsafe {
+        let slot = &raw mut OBS_MODULE;
+        let module = (*slot).as_mut().expect("Could not get current module!");
+        module.unload();
+    }
+}
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_module_post_load() {
+    unsafe {
+        let slot = &raw mut OBS_MODULE;
+        let module = (*slot).as_mut().expect("Could not get current module!");
+        module.post_load();
+    }
+}
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_module_name() -> *const std::os::raw::c_char {
+    GtTitleModule::name().as_ptr()
+}
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_module_description() -> *const std::os::raw::c_char {
+    GtTitleModule::description().as_ptr()
+}
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_module_author() -> *const std::os::raw::c_char {
+    GtTitleModule::author().as_ptr()
+}
 
 struct UiText {
     file: &'static str,
