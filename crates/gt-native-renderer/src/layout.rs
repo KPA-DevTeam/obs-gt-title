@@ -34,7 +34,8 @@ pub fn layout(scene: &mut Scene, fonts: Option<&mut FontCatalog>) {
                     node.rect.h = measured.height.ceil().max(node.authored.h).max(1.0);
                 }
                 AutoSize::Shrink => {
-                    if measured.width > node.authored.w || measured.height > node.authored.h {
+                    let target_w = (node.authored.w * 0.985).max(1.0);
+                    if measured.width > target_w || measured.height > node.authored.h {
                         let mut lo = 1.0_f32;
                         let mut hi = node.font.size.max(1.0);
                         let mut probe = node.font.clone();
@@ -48,13 +49,13 @@ pub fn layout(scene: &mut Scene, fonts: Option<&mut FontCatalog>) {
                                 &node.style,
                                 max_width,
                             );
-                            if m.width <= node.authored.w && m.height <= node.authored.h {
+                            if m.width <= target_w && m.height <= node.authored.h {
                                 lo = mid;
                             } else {
                                 hi = mid;
                             }
                         }
-                        node.effective_font_size = Some(lo);
+                        node.effective_font_size = Some(lo.floor().max(1.0));
                     }
                 }
                 AutoSize::Fixed => {}
