@@ -53,12 +53,15 @@ jobs:
         env:
           GT_TITLE_VERSION: ${{ needs.gate.outputs.version }}
       - run: |
+          $v = "${{ needs.gate.outputs.version }}"
           New-Item -ItemType Directory -Force -Path release | Out-Null
-          Copy-Item dist\obs-gt-title-windows\*-windows-setup.exe release\
+          Compress-Archive -Path dist\obs-gt-title-windows\* -DestinationPath "release\obs-gt-title-$v-windows.zip" -Force
+          Compress-Archive -Path dist\obs-gt-title-windows-legacy\* -DestinationPath "release\obs-gt-title-$v-windows-legacy.zip" -Force
+          Copy-Item dist\obs-gt-title-windows-installer\*.exe release\
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
-          path: release/*.exe
+          path: release/*
 
   build_linux:
     needs: gate

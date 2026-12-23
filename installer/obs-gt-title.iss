@@ -1,4 +1,4 @@
-﻿; Windows installer for the GT Title OBS plugin.
+; Windows installer for the GT Title OBS plugin.
 ; Version and DLL path can be overridden: ISCC /DMyAppVersion=1.2.3 /DDllSource=...\obs_gt_title.dll
 
 #ifndef MyAppVersion
@@ -23,10 +23,10 @@ DefaultDirName={commonappdata}\obs-gt-title
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 UninstallFilesDir={commonappdata}\obs-gt-title
-OutputDir=..\dist\obs-gt-title-windows
+OutputDir=..\dist\obs-gt-title-windows-installer
 OutputBaseFilename=obs-gt-title-{#MyAppVersion}-windows-setup
-Compression=lzma2
-SolidCompression=yes
+Compression=zip
+SolidCompression=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
@@ -40,15 +40,21 @@ RestartApplications=no
 Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
 
+[Dirs]
+Name: "{commonappdata}\obs-studio\plugins\obs_gt_title\data"
+
 [Files]
-Source: "{#DllSource}"; DestDir: "{code:ObsPluginDir}"; DestName: "obs_gt_title.dll"; Flags: ignoreversion
+Source: "{#DllSource}"; DestDir: "{commonappdata}\obs-studio\plugins\obs_gt_title"; DestName: "obs_gt_title.dll"; Flags: ignoreversion
+
+[InstallDelete]
+Type: files; Name: "{code:ObsLegacyPluginDir}\obs_gt_title.dll"
 
 [Messages]
-en.FinishedLabel=GT Title has been installed to the OBS Studio 64-bit plugin directory.%n%nPlease restart OBS Studio and add "GT Title" from the Sources list.
-ja.FinishedLabel=GT Title を OBS Studio の 64bit プラグインフォルダにインストールしました。%n%nOBS Studio を再起動後、ソース一覧から「GT Title」を追加してください。
+en.FinishedLabel=GT Title has been installed to C:\ProgramData\obs-studio\plugins\obs_gt_title (OBS Studio 33+ plugin folder).%n%nPlease restart OBS Studio and add "GT Title" from the Sources list.
+ja.FinishedLabel=GT Title を C:\ProgramData\obs-studio\plugins\obs_gt_title（OBS Studio 33+ プラグインフォルダ）にインストールしました。%n%nOBS Studio を再起動後、ソース一覧から「GT Title」を追加してください。
 
 [Code]
-function ObsPluginDir(Param: string): string;
+function ObsLegacyPluginDir(Param: string): string;
 var
   Root: string;
 begin

@@ -61,6 +61,7 @@ pub fn unregister_dock() {}
 #[cfg(gt_qt_dock)]
 #[unsafe(no_mangle)]
 pub extern "C" fn gt_bridge_revision() -> u64 {
+    registry::prune_removed();
     registry::revision()
 }
 
