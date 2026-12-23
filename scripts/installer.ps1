@@ -19,15 +19,31 @@ if (-not $iscc) {
     throw "Inno Setup 6 (ISCC.exe) was not found."
 }
 
-$dllArg = (Resolve-Path $dll).Path.Replace('\', '/')
-$iss = Join-Path $root "installer\obs-gt-title.iss"
-& $iscc "/DMyAppVersion=$version" "/DDllSource=$dllArg" $iss
-if ($LASTEXITCODE -ne 0) {
-    throw "ISCC exited with $LASTEXITCODE"
-}
+$outDir = Join-Path $root "dist\obs-gt-title-windows-installer"
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-$setup = Join-Path $root "dist\obs-gt-title-windows\obs-gt-title-$version-windows-setup.exe"
-if (-not (Test-Path $setup)) {
-    throw "Installer was not written to $setup"
+$dllArg = (Resolve-Path $dll).Path.Replace('\', '/')
+
+# 1. Main (OBS 33+ ProgramData) installer
+$issMain = Join-Path $root "installer\obs-gt-title.iss"
+& $iscc "/DMyAppVersion=$version" "/DDllSource=$dllArg" $issMain
+if ($LASTEXITCODE -ne 0) {
+    throw "ISCC (main) exited with $LASTEXITCODE"
 }
-Write-Host "Built $setup"
+$setupMain = Join-Path $outDir "obs-gt-title-$version-windows-setup.exe"
+if (-not (Test-Path $setupMain)) {
+    throw "Main installer was not written to $setupMain"
+}
+Write-Host "Built $setupMain"
+
+# 2. Legacy (OBS 30-32 / OBS 33 Legacy) installer
+$issLegacy = Join-Path $root "installer\obs-gt-title-legacy.iss"
+& $iscc "/DMyAppVersion=$version" "/DDllSource=$dllArg" $issLegacy
+if ($LASTEXITCODE -ne 0) {
+    throw "ISCC (legacy) exited with $LASTEXITCODE"
+}
+$setupLegacy = Join-Path $outDir "obs-gt-title-$version-windows-legacy-setup.exe"
+if (-not (Test-Path $setupLegacy)) {
+    throw "Legacy installer was not written to $setupLegacy"
+}
+Write-Host "Built $setupLegacy"

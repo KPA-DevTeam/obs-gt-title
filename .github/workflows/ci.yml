@@ -73,6 +73,14 @@ jobs:
         with:
           name: obs-gt-title-windows
           path: dist/obs-gt-title-windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obs-gt-title-windows-legacy
+          path: dist/obs-gt-title-windows-legacy
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obs-gt-title-windows-installer
+          path: dist/obs-gt-title-windows-installer
 
   build_macos:
     runs-on: macos-latest

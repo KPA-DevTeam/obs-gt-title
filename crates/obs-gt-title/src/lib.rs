@@ -211,7 +211,7 @@ fn bind_hotkey(
 }
 
 struct GtTitleSource {
-    source: SourceRef,
+    source_ptr: *mut obs_sys::obs_source_t,
     state: Arc<Mutex<SourceState>>,
     reg_id: u64,
     hotkeys: Vec<HotkeyBinding>,
@@ -269,7 +269,12 @@ impl Sourceable for GtTitleSource {
             generation,
             storyboard,
         }));
+        // `obs-wrapper` builds `SourceRef` with `obs_source_get_ref`. Keeping
+        // `SourceRef` inside `GtTitleSource` creates a reference-count cycle
+        // that prevents OBS from ever destroying the source when deleted.
+        // Extract the non-owning raw pointer and release `SourceRef` now.
         let source_ptr = unsafe { source.as_ptr_mut() };
+        drop(source);
         let reg_id = registry::register(Arc::clone(&state), requests.clone(), source_ptr, channel);
         let mut hotkeys = Vec::new();
         for (name, desc, action) in [
@@ -309,7 +314,7 @@ impl Sourceable for GtTitleSource {
             }
         }
         Self {
-            source,
+            source_ptr,
             state,
             reg_id,
             hotkeys,
@@ -333,14 +338,16 @@ impl Drop for GtTitleSource {
             }
         }
         registry::unregister(self.reg_id);
-        if self.effect.is_null() {
-            return;
-        }
-        unsafe {
-            obs_enter_graphics();
-            gs_effect_destroy(self.effect);
-            obs_leave_graphics();
-            self.effect = std::ptr::null_mut();
+        if !self.textures.is_empty() || !self.effect.is_null() {
+            unsafe {
+                obs_enter_graphics();
+                self.textures.clear();
+                if !self.effect.is_null() {
+                    gs_effect_destroy(self.effect);
+                    self.effect = std::ptr::null_mut();
+                }
+                obs_leave_graphics();
+            }
         }
     }
 }
@@ -541,7 +548,7 @@ impl VideoTickSource for GtTitleSource {
                     if generation != current {
                         continue;
                     }
-                    if let Some(mut settings) = source_settings(&self.source) {
+                    if let Some(mut settings) = source_settings(self.source_ptr) {
                         let saved_file = read_string(&settings, "loaded_file");
                         let should_reset = reset_to_defaults
                             || saved_file
@@ -593,7 +600,9 @@ impl VideoTickSource for GtTitleSource {
         }
         if refresh {
             registry::bump_revision();
-            unsafe { obs_source_update_properties(self.source.as_ptr_mut()) }
+            if !self.source_ptr.is_null() {
+                unsafe { obs_source_update_properties(self.source_ptr) }
+            }
         }
     }
 }
@@ -932,8 +941,11 @@ fn obs_text(value: &str) -> ObsString {
     ObsString::from(value.replace('\0', ""))
 }
 
-fn source_settings(source: &SourceRef) -> Option<DataObj<'_>> {
-    unsafe { DataObj::from_raw_unchecked(obs_source_get_settings(source.as_ptr())) }
+fn source_settings(source_ptr: *mut obs_sys::obs_source_t) -> Option<DataObj<'static>> {
+    if source_ptr.is_null() {
+        return None;
+    }
+    unsafe { DataObj::from_raw_unchecked(obs_source_get_settings(source_ptr)) }
 }
 
 fn set_obj(settings: &mut DataObj, key: &str, object: &DataObj) {

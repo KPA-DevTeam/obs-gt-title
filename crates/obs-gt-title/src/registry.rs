@@ -12,7 +12,7 @@ use gt_native_renderer::Session;
 use obs_wrapper::obs_sys::{
     self, obs_data_release, obs_data_set_int, obs_data_set_string,
     obs_frontend_open_source_properties, obs_source_get_name, obs_source_get_settings,
-    obs_source_update_properties,
+    obs_source_removed, obs_source_update_properties,
 };
 
 use crate::{LoadRequest, SourceState, lock, setting_key_cstr};
@@ -37,6 +37,32 @@ pub fn bump_revision() {
 
 pub fn revision() -> u64 {
     REVISION.load(Ordering::Relaxed)
+}
+
+/// Scans registered sources and removes any that OBS has marked as removed/deleted
+/// (e.g., while still briefly held in OBS's undo buffer) and drops their cached
+/// renderer session immediately.
+pub fn prune_removed() {
+    let mut removed_states = Vec::new();
+    {
+        let mut reg = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+        let before = reg.len();
+        reg.retain(|entry| {
+            let is_removed = entry.source_ptr == 0
+                || unsafe { obs_source_removed(entry.source_ptr as *const obs_sys::obs_source_t) };
+            if is_removed {
+                removed_states.push(Arc::clone(&entry.state));
+            }
+            !is_removed
+        });
+        if reg.len() != before {
+            bump_revision();
+        }
+    }
+    for state_arc in removed_states {
+        let mut state = lock(&state_arc);
+        state.session = None;
+    }
 }
 
 pub fn register(
