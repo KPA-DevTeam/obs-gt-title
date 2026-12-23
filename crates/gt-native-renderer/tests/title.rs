@@ -365,12 +365,19 @@ fn mask_object_is_auto_hidden_and_clips_target_in_world_space() {
   <Layer Name="L1" Dimensions="100,100,0">
     <Layer.Composition>
       <Composition Width="100" Height="100">
-        <Rectangle Name="MaskRect" Visible="False" Dimensions="40,40,0" Location="30,30,0">
+        <Rectangle Name="MaskRect" Opacity="0" Dimensions="40,40,0" Location="30,30,0">
+          <Rectangle.Fill><Brush Color="#FFFF0000"/></Rectangle.Fill>
+        </Rectangle>
+        <Rectangle Name="DisabledMask" Visible="False" Dimensions="10,10,0" Location="0,0,0">
           <Rectangle.Fill><Brush Color="#FFFF0000"/></Rectangle.Fill>
         </Rectangle>
         <Rectangle Name="BlueBox" Dimensions="100,100,0" Location="0,0,0">
           <Rectangle.Fill><Brush Color="#FF0000FF"/></Rectangle.Fill>
           <Rectangle.Mask><Mask Object="MaskRect"/></Rectangle.Mask>
+        </Rectangle>
+        <Rectangle Name="UnmaskedBox" Dimensions="50,50,0" Location="0,0,0">
+          <Rectangle.Fill><Brush Color="#FF00FF00"/></Rectangle.Fill>
+          <Rectangle.Mask><Mask Object="DisabledMask"/></Rectangle.Mask>
         </Rectangle>
       </Composition>
     </Layer.Composition>
@@ -397,6 +404,12 @@ fn mask_object_is_auto_hidden_and_clips_target_in_world_space() {
     assert!((blue.mask_y - 30.0).abs() < 0.5);
     assert!((blue.mask_w - 40.0).abs() < 0.5);
     assert!((blue.mask_h - 40.0).abs() < 0.5);
+    let unmasked = title
+        .sprites()
+        .iter()
+        .find(|s| s.raster_id.contains("UnmaskedBox"))
+        .expect("UnmaskedBox sprite");
+    assert!(unmasked.mask_raster_id.is_none());
 }
 
 #[test]

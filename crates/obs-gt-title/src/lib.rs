@@ -17,7 +17,6 @@ use gt_native_renderer::{
 use obs_wrapper::graphics::{GraphicsColorFormat, GraphicsTexture};
 use obs_wrapper::log::Logger;
 use obs_wrapper::media::state::MediaState;
-use obs_wrapper::obs_register_module;
 use obs_wrapper::obs_string;
 use obs_wrapper::obs_sys::{
     self, OBS_FONT_BOLD, OBS_FONT_ITALIC, OBS_FONT_STRIKEOUT, OBS_FONT_UNDERLINE,
@@ -25,9 +24,10 @@ use obs_wrapper::obs_sys::{
     gs_blend_type_GS_BLEND_ONE, gs_blend_type_GS_BLEND_ZERO, gs_draw_sprite_subregion,
     gs_effect_create, gs_effect_destroy, gs_effect_get_param_by_name, gs_effect_loop,
     gs_effect_set_texture, gs_effect_set_vec4, gs_matrix_pop, gs_matrix_push, gs_matrix_rotaa4f,
-    gs_matrix_scale3f, gs_matrix_translate3f, gs_reset_blend_state, obs_data_set_obj,
-    obs_enter_graphics, obs_get_locale, obs_hotkey_register_source, obs_hotkey_unregister,
-    obs_leave_graphics, obs_source_get_settings, obs_source_update_properties,
+    gs_matrix_scale3f, gs_matrix_translate3f, gs_reset_blend_state, obs_data_erase,
+    obs_data_set_obj, obs_enter_graphics, obs_get_locale, obs_hotkey_register_source,
+    obs_hotkey_unregister, obs_leave_graphics, obs_source_get_settings,
+    obs_source_update_properties,
 };
 use obs_wrapper::prelude::*;
 use obs_wrapper::properties::{
@@ -135,12 +135,14 @@ pub(crate) struct SourceState {
 pub(crate) struct LoadRequest {
     pub(crate) generation: u64,
     pub(crate) path: String,
+    pub(crate) reset_to_defaults: bool,
 }
 
 enum LoadResult {
     Ready {
         generation: u64,
         session: Box<Session>,
+        reset_to_defaults: bool,
     },
     Failed {
         generation: u64,
@@ -239,7 +241,15 @@ impl Sourceable for GtTitleSource {
             log::error!("GT Title failed to start the loader thread: {error}");
         }
         let path = read_string(&create.settings, "file").unwrap_or_default();
-        let storyboard = read_string(&create.settings, "storyboard").unwrap_or_default();
+        let saved_file = read_string(&create.settings, "loaded_file");
+        let reset_to_defaults = saved_file
+            .as_deref()
+            .is_some_and(|saved| saved != path.as_str());
+        let storyboard = if reset_to_defaults {
+            String::new()
+        } else {
+            read_string(&create.settings, "storyboard").unwrap_or_default()
+        };
         let channel = create
             .settings
             .get::<i64>("overlay_channel")
@@ -250,6 +260,7 @@ impl Sourceable for GtTitleSource {
             let _ = requests.send(LoadRequest {
                 generation,
                 path: path.clone(),
+                reset_to_defaults,
             });
         }
         let state = Arc::new(Mutex::new(SourceState {
@@ -462,6 +473,11 @@ impl UpdateSource for GtTitleSource {
         let mut state = lock(&self.state);
         let path_changed = path != state.path;
         if path_changed {
+            if let Some(prev) = state.session.as_ref() {
+                clear_session_settings(settings, prev);
+            }
+            erase_setting(settings, "storyboard");
+            erase_setting(settings, "loaded_file");
             state.path = path.clone();
             state.storyboard.clear();
         }
@@ -481,7 +497,11 @@ impl UpdateSource for GtTitleSource {
             state.generation = state.generation.wrapping_add(1);
             let generation = state.generation;
             drop(state);
-            let _ = self.requests.send(LoadRequest { generation, path });
+            let _ = self.requests.send(LoadRequest {
+                generation,
+                path,
+                reset_to_defaults: path_changed,
+            });
             return;
         }
         let storyboard_id = state.storyboard.clone();
@@ -508,6 +528,7 @@ impl VideoTickSource for GtTitleSource {
                 LoadResult::Ready {
                     generation,
                     mut session,
+                    reset_to_defaults,
                 } => {
                     let (current, path, storyboard) = {
                         let state = lock(&self.state);
@@ -521,9 +542,19 @@ impl VideoTickSource for GtTitleSource {
                         continue;
                     }
                     if let Some(mut settings) = source_settings(&self.source) {
-                        select_storyboard(&mut session, &storyboard);
-                        apply_overrides(&mut session, &settings, true);
-                        seed_settings(&mut settings, &session);
+                        let saved_file = read_string(&settings, "loaded_file");
+                        let should_reset = reset_to_defaults
+                            || saved_file
+                                .as_deref()
+                                .is_some_and(|saved| saved != path.as_str());
+                        if should_reset {
+                            reset_settings_to_session(&mut settings, &session, &path);
+                        } else {
+                            settings.set_string("loaded_file", path.as_str());
+                            select_storyboard(&mut session, &storyboard);
+                            apply_overrides(&mut session, &settings, true);
+                            seed_settings(&mut settings, &session);
+                        }
                     }
                     log_warnings(&path, &session);
                     let (width, height) = session.size();
@@ -576,15 +607,6 @@ impl VideoRenderSource for GtTitleSource {
         };
         sync_textures(&mut self.textures, session.rasters());
         draw_sprites(self.effect, &self.textures, session.sprites());
-    }
-}
-
-impl ShowSource for GtTitleSource {
-    fn show(&mut self) {
-        let mut state = lock(&self.state);
-        if let Some(session) = state.session.as_mut() {
-            session.play_in();
-        }
     }
 }
 
@@ -688,7 +710,6 @@ impl Module for GtTitleModule {
             .enable_update()
             .enable_video_tick()
             .enable_video_render()
-            .enable_show()
             .enable_media_play_pause()
             .enable_media_restart()
             .enable_media_stop()
@@ -724,7 +745,97 @@ impl Module for GtTitleModule {
     }
 }
 
-obs_register_module!(GtTitleModule);
+/// Minimum OBS Studio API version required by this plugin (OBS 30.0.0).
+///
+/// All `libobs` and `obs-frontend-api` APIs used by this plugin (including
+/// `obs_frontend_add_dock_by_id`, `obs_hotkey_register_source`, and the
+/// `obs_source_info` struct layout) are stable from OBS 30.0.0 through OBS 33.x.
+/// Reporting 30.0.0 lets OBS 30, 31, 32, and 33 load the plugin instead of
+/// rejecting it when `obs-sys`'s `LIBOBS_API_VER` (32.2.1) is newer than the
+/// running OBS Studio version.
+const MIN_OBS_API_VER: u32 = 30 << 24;
+
+static mut OBS_MODULE: Option<GtTitleModule> = None;
+static mut LOAD_CONTEXT: Option<LoadContext> = None;
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_module_set_pointer(raw: *mut obs_sys::obs_module_t) {
+    let module = ModuleRef::from_raw(raw).ok().map(GtTitleModule::new);
+    unsafe {
+        OBS_MODULE = module;
+    }
+}
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_current_module() -> *mut obs_sys::obs_module_t {
+    unsafe {
+        let slot = &raw const OBS_MODULE;
+        if let Some(module) = (*slot).as_ref() {
+            module.get_ctx().get_raw()
+        } else {
+            panic!("Could not get current module!");
+        }
+    }
+}
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_module_ver() -> u32 {
+    MIN_OBS_API_VER
+}
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_module_load() -> bool {
+    unsafe {
+        let slot = &raw mut OBS_MODULE;
+        let module = (*slot).as_mut().expect("Could not get current module!");
+        let mut context = LoadContext::new();
+        let ret = module.load(&mut context);
+        LOAD_CONTEXT = Some(context);
+        ret
+    }
+}
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_module_unload() {
+    unsafe {
+        let slot = &raw mut OBS_MODULE;
+        let module = (*slot).as_mut().expect("Could not get current module!");
+        module.unload();
+    }
+}
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_module_post_load() {
+    unsafe {
+        let slot = &raw mut OBS_MODULE;
+        let module = (*slot).as_mut().expect("Could not get current module!");
+        module.post_load();
+    }
+}
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_module_name() -> *const std::os::raw::c_char {
+    GtTitleModule::name().as_ptr()
+}
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_module_description() -> *const std::os::raw::c_char {
+    GtTitleModule::description().as_ptr()
+}
+
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_module_author() -> *const std::os::raw::c_char {
+    GtTitleModule::author().as_ptr()
+}
 
 struct UiText {
     file: &'static str,
@@ -779,6 +890,7 @@ fn load_worker(requests: Receiver<LoadRequest>, results: Sender<LoadResult>) {
             Ok(session) => LoadResult::Ready {
                 generation: request.generation,
                 session: Box::new(session),
+                reset_to_defaults: request.reset_to_defaults,
             },
             Err(error) => LoadResult::Failed {
                 generation: request.generation,
@@ -827,6 +939,36 @@ fn source_settings(source: &SourceRef) -> Option<DataObj<'_>> {
 fn set_obj(settings: &mut DataObj, key: &str, object: &DataObj) {
     let key = obs_text(key);
     unsafe { obs_data_set_obj(settings.as_ptr_mut(), key.as_ptr(), object.as_ptr_mut()) }
+}
+
+fn erase_setting(settings: &mut DataObj, key: &str) {
+    let key = obs_text(key);
+    unsafe { obs_data_erase(settings.as_ptr_mut(), key.as_ptr()) }
+}
+
+fn clear_session_settings(settings: &mut DataObj, session: &Session) {
+    for field in session.fields() {
+        erase_setting(settings, &setting_key("text", &field.key));
+        erase_setting(settings, &setting_key("font", &field.key));
+    }
+}
+
+fn reset_settings_to_session(settings: &mut DataObj, session: &Session, path: &str) {
+    settings.set_string("loaded_file", path);
+    if let Some(index) = session.selected_storyboard()
+        && let Some(board) = session.storyboards().get(index)
+    {
+        settings.set_string("storyboard", board.id.as_str());
+    } else {
+        erase_setting(settings, "storyboard");
+    }
+    for field in session.fields() {
+        let text_key = setting_key("text", &field.key);
+        settings.set_string(text_key.as_str(), field.text.as_str());
+        let font_key = setting_key("font", &field.key);
+        let font = font_object(&field.font);
+        set_obj(settings, &font_key, &font);
+    }
 }
 
 fn apply_overrides(session: &mut Session, settings: &DataObj, immediate: bool) {

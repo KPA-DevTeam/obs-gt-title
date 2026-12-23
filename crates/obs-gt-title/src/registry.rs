@@ -282,7 +282,11 @@ pub fn reload(id: u64) {
     let generation = state.generation;
     let path = state.path.clone();
     drop(state);
-    let _ = requests.send(LoadRequest { generation, path });
+    let _ = requests.send(LoadRequest {
+        generation,
+        path,
+        reset_to_defaults: false,
+    });
 }
 
 pub fn open_properties(id: u64) {

@@ -347,6 +347,9 @@ fn resolve_mask(
     let Some(mask_node) = scene.nodes.iter().find(|n| n.name == mask_name) else {
         return (None, 0.0, 0.0, 0.0, 0.0);
     };
+    if !mask_node.visible {
+        return (None, 0.0, 0.0, 0.0, 0.0);
+    }
     let Some(mask_raster) = pick_raster(mask_node, rasters, clock, scene) else {
         return (None, 0.0, 0.0, 0.0, 0.0);
     };
