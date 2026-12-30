@@ -15,7 +15,7 @@ use obs_wrapper::obs_sys::{
     obs_source_removed, obs_source_update_properties,
 };
 
-use crate::{LoadRequest, SourceState, lock, setting_key_cstr};
+use crate::{LoadRequest, OnAirState, SourceState, lock, setting_key_cstr};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static REVISION: AtomicU64 = AtomicU64::new(1);
@@ -125,6 +125,16 @@ pub fn set_channel(id: u64, channel: u8) {
     bump_revision();
 }
 
+pub fn set_active(id: u64, active: bool) {
+    let mut reg = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = reg.iter_mut().find(|entry| entry.id == id)
+        && entry.active != active
+    {
+        entry.active = active;
+        bump_revision();
+    }
+}
+
 pub fn play_in(id: u64) {
     let (target_state, to_out) = {
         let mut reg = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
@@ -147,12 +157,16 @@ pub fn play_in(id: u64) {
     };
     for other in to_out {
         let mut state = lock(&other);
+        if state.on_air != OnAirState::Off {
+            state.on_air = OnAirState::TransitioningOut;
+        }
         if let Some(session) = state.session.as_mut() {
             session.play_out();
         }
     }
     {
         let mut state = lock(&target_state);
+        state.on_air = OnAirState::On;
         if let Some(session) = state.session.as_mut() {
             session.play_in();
         }
@@ -171,8 +185,11 @@ pub fn play_out(id: u64) {
     };
     {
         let mut state = lock(&target_state);
-        if let Some(session) = state.session.as_mut() {
-            session.play_out();
+        if state.on_air != OnAirState::Off {
+            state.on_air = OnAirState::TransitioningOut;
+            if let Some(session) = state.session.as_mut() {
+                session.play_out();
+            }
         }
     }
     bump_revision();
@@ -191,15 +208,38 @@ pub fn toggle_in_out(id: u64) {
 }
 
 pub fn play_storyboard_index(id: u64, index: usize) {
-    let (target_state, source_ptr) = {
-        let reg = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(entry) = reg.iter().find(|e| e.id == id) else {
+    let (target_state, source_ptr, to_out) = {
+        let mut reg = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(pos) = reg.iter().position(|e| e.id == id) else {
             return;
         };
-        (Arc::clone(&entry.state), entry.source_ptr)
+        let channel = reg[pos].channel;
+        reg[pos].active = true;
+        let target_state = Arc::clone(&reg[pos].state);
+        let source_ptr = reg[pos].source_ptr;
+        let mut others = Vec::new();
+        if channel > 0 {
+            for entry in reg.iter_mut() {
+                if entry.id != id && entry.channel == channel && entry.active {
+                    entry.active = false;
+                    others.push(Arc::clone(&entry.state));
+                }
+            }
+        }
+        (target_state, source_ptr, others)
     };
+    for other in to_out {
+        let mut state = lock(&other);
+        if state.on_air != OnAirState::Off {
+            state.on_air = OnAirState::TransitioningOut;
+        }
+        if let Some(session) = state.session.as_mut() {
+            session.play_out();
+        }
+    }
     let board_id = {
         let mut state = lock(&target_state);
+        state.on_air = OnAirState::On;
         let Some(session) = state.session.as_mut() else {
             return;
         };
