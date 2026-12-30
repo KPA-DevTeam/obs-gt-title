@@ -125,11 +125,19 @@ struct GtTitleModule {
     context: ModuleRef,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnAirState {
+    Off,
+    On,
+    TransitioningOut,
+}
+
 pub(crate) struct SourceState {
     pub(crate) session: Option<Session>,
     pub(crate) path: String,
     pub(crate) generation: u64,
     pub(crate) storyboard: String,
+    pub(crate) on_air: OnAirState,
 }
 
 pub(crate) struct LoadRequest {
@@ -255,6 +263,7 @@ impl Sourceable for GtTitleSource {
             .get::<i64>("overlay_channel")
             .unwrap_or(1)
             .clamp(0, 4) as u8;
+        let was_on_air = create.settings.get::<bool>("on_air").unwrap_or(false);
         let generation = u64::from(!path.is_empty());
         if generation == 1 {
             let _ = requests.send(LoadRequest {
@@ -268,6 +277,11 @@ impl Sourceable for GtTitleSource {
             path,
             generation,
             storyboard,
+            on_air: if was_on_air {
+                OnAirState::On
+            } else {
+                OnAirState::Off
+            },
         }));
         // `obs-wrapper` builds `SourceRef` with `obs_source_get_ref`. Keeping
         // `SourceRef` inside `GtTitleSource` creates a reference-count cycle
@@ -275,7 +289,13 @@ impl Sourceable for GtTitleSource {
         // Extract the non-owning raw pointer and release `SourceRef` now.
         let source_ptr = unsafe { source.as_ptr_mut() };
         drop(source);
-        let reg_id = registry::register(Arc::clone(&state), requests.clone(), source_ptr, channel);
+        let reg_id = registry::register(
+            Arc::clone(&state),
+            requests.clone(),
+            source_ptr,
+            channel,
+            was_on_air,
+        );
         let mut hotkeys = Vec::new();
         for (name, desc, action) in [
             (
@@ -389,6 +409,7 @@ impl GetDefaultsSource for GtTitleSource {
         settings.set_default::<bool>("play_out", false);
         settings.set_default::<ObsString>("storyboard", "");
         settings.set_default::<i64>("overlay_channel", 1);
+        settings.set_default::<bool>("on_air", false);
     }
 }
 
@@ -512,16 +533,30 @@ impl UpdateSource for GtTitleSource {
             return;
         }
         let storyboard_id = state.storyboard.clone();
-        if let Some(session) = state.session.as_mut() {
-            if storyboard_changed {
-                select_storyboard(session, &storyboard_id);
+        let mut active_change: Option<bool> = None;
+        {
+            let inner = &mut *state;
+            if let Some(session) = inner.session.as_mut() {
+                if storyboard_changed {
+                    select_storyboard(session, &storyboard_id);
+                }
+                if play_out {
+                    if inner.on_air != OnAirState::Off {
+                        inner.on_air = OnAirState::TransitioningOut;
+                        session.play_out();
+                    }
+                    active_change = Some(false);
+                } else if storyboard_changed {
+                    inner.on_air = OnAirState::On;
+                    play_storyboard_id(session, &storyboard_id);
+                    active_change = Some(true);
+                }
+                apply_overrides(session, settings, false);
             }
-            if play_out {
-                session.play_out();
-            } else if storyboard_changed {
-                play_storyboard_id(session, &storyboard_id);
-            }
-            apply_overrides(session, settings, false);
+        }
+        drop(state);
+        if let Some(active) = active_change {
+            registry::set_active(self.reg_id, active);
         }
         registry::bump_revision();
     }
@@ -594,8 +629,14 @@ impl VideoTickSource for GtTitleSource {
         }
         {
             let mut state = lock(&self.state);
-            if let Some(session) = state.session.as_mut() {
+            let inner = &mut *state;
+            if let Some(session) = inner.session.as_mut() {
                 session.tick(seconds);
+                if inner.on_air == OnAirState::TransitioningOut
+                    && matches!(session.transport(), Transport::Ended | Transport::Stopped)
+                {
+                    inner.on_air = OnAirState::Off;
+                }
             }
         }
         if refresh {
@@ -611,6 +652,9 @@ impl VideoRenderSource for GtTitleSource {
     fn video_render(&mut self, _context: &mut GlobalContext, _render: &mut VideoRenderContext) {
         ensure_effect(&mut self.effect, &mut self.effect_failed);
         let state = lock(&self.state);
+        if state.on_air == OnAirState::Off {
+            return;
+        }
         let Some(session) = state.session.as_ref() else {
             return;
         };
@@ -621,36 +665,57 @@ impl VideoRenderSource for GtTitleSource {
 
 impl MediaPlayPauseSource for GtTitleSource {
     fn play_pause(&mut self, pause: bool) {
-        let mut state = lock(&self.state);
-        let Some(session) = state.session.as_mut() else {
-            return;
-        };
-        if pause {
-            session.pause(true);
-            return;
+        let mut turned_on = false;
+        {
+            let mut state = lock(&self.state);
+            let inner = &mut *state;
+            let Some(session) = inner.session.as_mut() else {
+                return;
+            };
+            if pause {
+                session.pause(true);
+                return;
+            }
+            session.pause(false);
+            if inner.on_air != OnAirState::On
+                || matches!(session.transport(), Transport::Stopped | Transport::Ended)
+            {
+                inner.on_air = OnAirState::On;
+                session.play_in();
+                turned_on = true;
+            }
         }
-        session.pause(false);
-        if matches!(session.transport(), Transport::Stopped | Transport::Ended) {
-            session.play_in();
+        if turned_on {
+            registry::set_active(self.reg_id, true);
         }
     }
 }
 
 impl MediaRestartSource for GtTitleSource {
     fn restart(&mut self) {
-        let mut state = lock(&self.state);
-        if let Some(session) = state.session.as_mut() {
-            session.play_in();
+        {
+            let mut state = lock(&self.state);
+            state.on_air = OnAirState::On;
+            if let Some(session) = state.session.as_mut() {
+                session.play_in();
+            }
         }
+        registry::set_active(self.reg_id, true);
     }
 }
 
 impl MediaStopSource for GtTitleSource {
     fn stop(&mut self) {
-        let mut state = lock(&self.state);
-        if let Some(session) = state.session.as_mut() {
-            session.play_out();
+        {
+            let mut state = lock(&self.state);
+            if state.on_air != OnAirState::Off {
+                state.on_air = OnAirState::TransitioningOut;
+                if let Some(session) = state.session.as_mut() {
+                    session.play_out();
+                }
+            }
         }
+        registry::set_active(self.reg_id, false);
     }
 }
 
