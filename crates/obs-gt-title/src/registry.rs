@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use gt_native_renderer::Session;
 use obs_wrapper::obs_sys::{
-    self, obs_data_release, obs_data_set_int, obs_data_set_string,
+    self, obs_data_release, obs_data_set_bool, obs_data_set_int, obs_data_set_string,
     obs_frontend_open_source_properties, obs_source_get_name, obs_source_get_settings,
     obs_source_removed, obs_source_update_properties,
 };
@@ -29,6 +29,20 @@ struct RegisteredSource {
     source_ptr: usize,
     channel: u8,
     active: bool,
+}
+
+fn persist_on_air(source_ptr: usize, on_air: bool) {
+    if source_ptr == 0 {
+        return;
+    }
+    unsafe {
+        let ptr = source_ptr as *mut obs_sys::obs_source_t;
+        let settings = obs_source_get_settings(ptr);
+        if !settings.is_null() {
+            obs_data_set_bool(settings, c"on_air".as_ptr(), on_air);
+            obs_data_release(settings);
+        }
+    }
 }
 
 pub fn bump_revision() {
@@ -70,6 +84,7 @@ pub fn register(
     requests: Sender<LoadRequest>,
     source_ptr: *mut obs_sys::obs_source_t,
     channel: u8,
+    active: bool,
 ) -> u64 {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let mut reg = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
@@ -79,7 +94,7 @@ pub fn register(
         requests,
         source_ptr: source_ptr as usize,
         channel: channel.min(4),
-        active: false,
+        active,
     });
     bump_revision();
     id
@@ -126,17 +141,23 @@ pub fn set_channel(id: u64, channel: u8) {
 }
 
 pub fn set_active(id: u64, active: bool) {
-    let mut reg = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(entry) = reg.iter_mut().find(|entry| entry.id == id)
-        && entry.active != active
-    {
+    let source_ptr = {
+        let mut reg = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(entry) = reg.iter_mut().find(|entry| entry.id == id) else {
+            return;
+        };
+        let changed = entry.active != active;
         entry.active = active;
-        bump_revision();
-    }
+        if changed {
+            bump_revision();
+        }
+        entry.source_ptr
+    };
+    persist_on_air(source_ptr, active);
 }
 
 pub fn play_in(id: u64) {
-    let (target_state, to_out) = {
+    let (target_state, target_ptr, to_out) = {
         let mut reg = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
         let Some(pos) = reg.iter().position(|e| e.id == id) else {
             return;
@@ -144,18 +165,19 @@ pub fn play_in(id: u64) {
         let channel = reg[pos].channel;
         reg[pos].active = true;
         let target_state = Arc::clone(&reg[pos].state);
+        let target_ptr = reg[pos].source_ptr;
         let mut others = Vec::new();
         if channel > 0 {
             for entry in reg.iter_mut() {
                 if entry.id != id && entry.channel == channel && entry.active {
                     entry.active = false;
-                    others.push(Arc::clone(&entry.state));
+                    others.push((Arc::clone(&entry.state), entry.source_ptr));
                 }
             }
         }
-        (target_state, others)
+        (target_state, target_ptr, others)
     };
-    for other in to_out {
+    for (other, other_ptr) in to_out {
         let mut state = lock(&other);
         if state.on_air != OnAirState::Off {
             state.on_air = OnAirState::TransitioningOut;
@@ -163,6 +185,8 @@ pub fn play_in(id: u64) {
         if let Some(session) = state.session.as_mut() {
             session.play_out();
         }
+        drop(state);
+        persist_on_air(other_ptr, false);
     }
     {
         let mut state = lock(&target_state);
@@ -171,17 +195,18 @@ pub fn play_in(id: u64) {
             session.play_in();
         }
     }
+    persist_on_air(target_ptr, true);
     bump_revision();
 }
 
 pub fn play_out(id: u64) {
-    let target_state = {
+    let (target_state, target_ptr) = {
         let mut reg = REGISTRY.lock().unwrap_or_else(|p| p.into_inner());
         let Some(entry) = reg.iter_mut().find(|e| e.id == id) else {
             return;
         };
         entry.active = false;
-        Arc::clone(&entry.state)
+        (Arc::clone(&entry.state), entry.source_ptr)
     };
     {
         let mut state = lock(&target_state);
@@ -192,6 +217,7 @@ pub fn play_out(id: u64) {
             }
         }
     }
+    persist_on_air(target_ptr, false);
     bump_revision();
 }
 
@@ -222,13 +248,13 @@ pub fn play_storyboard_index(id: u64, index: usize) {
             for entry in reg.iter_mut() {
                 if entry.id != id && entry.channel == channel && entry.active {
                     entry.active = false;
-                    others.push(Arc::clone(&entry.state));
+                    others.push((Arc::clone(&entry.state), entry.source_ptr));
                 }
             }
         }
         (target_state, source_ptr, others)
     };
-    for other in to_out {
+    for (other, other_ptr) in to_out {
         let mut state = lock(&other);
         if state.on_air != OnAirState::Off {
             state.on_air = OnAirState::TransitioningOut;
@@ -236,7 +262,10 @@ pub fn play_storyboard_index(id: u64, index: usize) {
         if let Some(session) = state.session.as_mut() {
             session.play_out();
         }
+        drop(state);
+        persist_on_air(other_ptr, false);
     }
+    persist_on_air(source_ptr, true);
     let board_id = {
         let mut state = lock(&target_state);
         state.on_air = OnAirState::On;

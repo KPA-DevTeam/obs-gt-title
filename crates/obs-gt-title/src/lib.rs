@@ -263,6 +263,7 @@ impl Sourceable for GtTitleSource {
             .get::<i64>("overlay_channel")
             .unwrap_or(1)
             .clamp(0, 4) as u8;
+        let was_on_air = create.settings.get::<bool>("on_air").unwrap_or(false);
         let generation = u64::from(!path.is_empty());
         if generation == 1 {
             let _ = requests.send(LoadRequest {
@@ -276,7 +277,11 @@ impl Sourceable for GtTitleSource {
             path,
             generation,
             storyboard,
-            on_air: OnAirState::Off,
+            on_air: if was_on_air {
+                OnAirState::On
+            } else {
+                OnAirState::Off
+            },
         }));
         // `obs-wrapper` builds `SourceRef` with `obs_source_get_ref`. Keeping
         // `SourceRef` inside `GtTitleSource` creates a reference-count cycle
@@ -284,7 +289,13 @@ impl Sourceable for GtTitleSource {
         // Extract the non-owning raw pointer and release `SourceRef` now.
         let source_ptr = unsafe { source.as_ptr_mut() };
         drop(source);
-        let reg_id = registry::register(Arc::clone(&state), requests.clone(), source_ptr, channel);
+        let reg_id = registry::register(
+            Arc::clone(&state),
+            requests.clone(),
+            source_ptr,
+            channel,
+            was_on_air,
+        );
         let mut hotkeys = Vec::new();
         for (name, desc, action) in [
             (
@@ -398,6 +409,7 @@ impl GetDefaultsSource for GtTitleSource {
         settings.set_default::<bool>("play_out", false);
         settings.set_default::<ObsString>("storyboard", "");
         settings.set_default::<i64>("overlay_channel", 1);
+        settings.set_default::<bool>("on_air", false);
     }
 }
 
